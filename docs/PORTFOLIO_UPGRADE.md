@@ -40,7 +40,7 @@ re-audit this session (§2) confirmed every material claim of the original
 blueprint and U1, and found **no P0 defects in the backend, AI service, admin,
 security or SEO subsystems**. The upgrade is therefore **surgical**:
 
-1. **Correctness/accessibility defects in the public frontend** (all verified, all cheap): broken GitHub cold-start fallback, ignored reduced-motion preference, undefined renders (`blog.date`, `certificate.description`), a Loader built from non-existent CSS classes, a no-op `ScrollToTop`, hardcoded About/Contact content that bypasses the CMS, and missing ARIA state on the mobile nav.
+1. **Correctness/accessibility defects in the public frontend** (all verified, all cheap): broken GitHub cold-start fallback, ignored reduced-motion preference, undefined renders (`certificate.description`; the old `blog.date` case is obsolete because Blog is no longer rendered), a Loader built from non-existent CSS classes, a no-op `ScrollToTop`, hardcoded About/Contact content that bypasses the CMS, and missing ARIA state on the mobile nav.
 2. **Theme architecture**: a light theme exists as tokens (`[data-theme="light"]`) and a working toggle, but has no pre-paint script, no `prefers-color-scheme` support, and was never deliberately designed or contrast-tested. The brief makes dark **and** light first-class.
 3. **Visual modernization** ("futuristic tech"): restrained evolution of the existing dark slate + blue/violet identity with a real elevation scale, disciplined typography, subtle grid/border/glow treatment, and a deliberately designed light counterpart — layered on top of the fixes, phase by phase.
 
@@ -100,7 +100,7 @@ tripwire was verified by inspection, not by a deliberate mutation test.
 
 ### 2.3 Public surface (verified)
 
-- One route `/` with 8 in-page sections (`home, about, skills, projects, github, certifications, blog, contact`) — `src/pages/Home.jsx`.
+- One route `/` with 7 in-page sections (`home, about, skills, projects, github, certifications, contact`) — `src/pages/Home.jsx`. The primary navbar exposes 5 anchors (`home, about, skills, projects, contact`).
 - 5 prerendered project pages at `/projects/<slug>/` (`orbit-ai`, `scientific-calculator`, `stayora`, `webchat-ai`, `zerodha-clone`).
 - Discovery files: `sitemap.xml` (7 URLs), `sitemap-images.xml`, `robots.txt`, `llms.txt` — all self-validated at build.
 - Floating AI chat widget (lazy-loaded, SSE, cold-start retry).
@@ -149,25 +149,25 @@ Finding IDs: `FE` = frontend, `BE` = backend, `AI` = AI service, `SEC` = securit
 | FE-1 | GitHub cold-start fallback renders **broken avatar + `@undefined`**: `FALLBACK_PROFILE` lacks `avatar_url`/`login`/`name`; `GithubStats.jsx` renders them unguarded. Error state unreachable (`getGithubData()` never throws) | `src/services/githubService.js:19-24`, `src/components/sections/GithubStats.jsx:154-168` |
 | FE-2 | **`prefers-reduced-motion` ignored by all Framer Motion animations** — no `MotionConfig`/`useReducedMotion` anywhere; only the CSS blanket override exists; measured: 42 animated inline elements under `reduce`, identical to normal | grep; `docs/upgrade-baselines/U1-before.md` §4 |
 | FE-3 | `Loader.jsx` (Suspense fallback for every lazy section) uses classes that exist **nowhere** (`placeholder-glow`, `placeholder`, `mb-3`, `py-5`) → unstyled layout flash | `src/components/common/Loader.jsx:5-17`; no definitions in `src/styles/**` |
-| FE-4 | `Blog.jsx` renders `blog.date` — field does not exist in `src/data/blogs.js`; `status` never shown; section bypasses content pipeline | `Blog.jsx:8,110`; `data/blogs.js` |
+| FE-4 | **Obsolete:** Blog is no longer rendered on `/`; the old `blog.date` defect is not part of the public surface | `src/pages/Home.jsx:38-54` |
 | FE-5 | `Certifications.jsx` renders `certificate.description` — adapter deliberately omits it → always `undefined` paragraph | `Certifications.jsx:106`; `publicContent.js:134-139` |
 | FE-6 | `About.jsx` fully hardcoded; **CMS `about` payload has no public consumer** — admin edits silently do nothing | `About.jsx:14-88`; `src/generated/content.js:63`; `publicContent.js:34-40` |
 | FE-7 | `ScrollToTop.jsx` is a no-op (handler returns early at `scrollY===0` and does nothing otherwise), mounted as a feature in `App.jsx` | `ScrollToTop.jsx:6-14`; `App.jsx:29` |
-| FE-8 | Hero: literal `color="red"` + stray `c` prop on map icon; `SocialLinks` receives `showLabels` but expects `showLabel` | `Hero.jsx:76,129`; `SocialLinks.jsx:6` |
+| FE-8 | **Fixed:** Hero uses `showLabel`, has no off-token map icon colour, and honours reduced motion; CMS stats now render with a generated-count fallback | `Hero.jsx:150-153`; `SocialLinks.jsx:6-10` |
 
 ### 3.2 P1 — scheduled in U2–U6 (frontend)
 
 | ID | Finding | Evidence | Phase |
 |---|---|---|---|
-| FE-9 | Navbar: mobile toggle lacks `aria-expanded`/`aria-controls`; no `aria-current` on active link; `#github` section has no nav entry (scroll-spy can activate an id with no link) | `Navbar.jsx:10-19,93-114` | U4 |
+| FE-9 | **Fixed:** mobile toggle exposes `aria-expanded`/`aria-controls`, active links carry `aria-current`, and scroll-spy is scoped to the five nav ids so orphan section ids cannot activate a missing link | `Navbar.jsx:51-93,112-125`; `useScrollSpy.js:23-143` | U4 |
 | FE-10 | Theme: no pre-paint script (possible flash), no `prefers-color-scheme`, provider value not memoized; **light mode never deliberately designed/contrast-tested** | `index.html`; `ThemeContext.jsx:13-35,75-90` | U3 |
 | FE-11 | Contact hardcodes email + LinkedIn + GitHub instead of CMS `profile.social` (Footer correctly uses the pipeline — claim partially overstated in v1) | `Contact.jsx:158-181`; `Footer.jsx:4-5` | U6 |
-| FE-12 | Project modal lacks full focus trap (Tab can leave dialog); contrast with `ChatAssistant.jsx:269-297` which implements one | `ProjectCard.jsx:35-54` | U5 |
+| FE-12 | **Obsolete for ProjectCard:** the modal was removed; cards use direct case-study links. Focus traps remain mandatory for actual dialogs (chat, mobile nav, admin) | `ProjectCard.jsx:40-81`; `ChatAssistant.jsx:310-342`; `Navbar.jsx:51-93` | Closed |
 | FE-13 | 21 interactive targets < 44×44 px desktop / 49 mobile (nav links ~45×20, theme toggle 42×42, copy button 38×38) | `U1-before.md` §4 | U4–U6 |
-| FE-14 | Global `user-select: none !important` on links/buttons; global `.btn { width:100% }` under 576 px applies to modal/ghost buttons too | `index.css:45-46`, `global.css:33`; `button.css:148-154` | U3/U4 |
+| FE-14 | Global `user-select: none !important` on links/buttons; the old blanket mobile `.btn { width:100% }` applied to inline/ghost buttons too | `index.css:45-46`, `global.css:33`; `button.css:154-158` | U3/U4 |
 | FE-15 | 9 distinct box-shadows; no elevation scale; project cards have none | `U1-before.md` §3 | U3 |
 | FE-16 | Light theme: ~5–7 hardcoded dark overlays/shadows outside `variables.css` (`button.css:81`, `projects.css:44,131,246`, `global.css:165,173` fallbacks) — heavy in light mode | grep (scoped) | U3/U5 |
-| FE-17 | Blog is 4 disabled "Coming Soon" placeholders with no reading route | `data/blogs.js`; `Blog.jsx:148-161` | U6 (pending decision Q1) |
+| FE-17 | **Closed by product decision Q1:** Blog is removed from navbar/footer/home; static placeholder data remains unrendered and no reading route is in scope | `src/pages/Home.jsx:38-54`; `Footer.jsx:15-20` | Closed |
 | FE-18 | `index.html` static JSON-LD/meta baseline hand-duplicates CMS `seo` (drift risk) | `index.html:233-278` | U8 review |
 
 ### 3.3 Backend / AI service (all P2 or deployment-shape; **no P0/P1 code defects**)
@@ -223,7 +223,7 @@ Everything in §2 and §3 marked [V], plus all numbers in
 
 | # | Decision | Needed by | Recommendation |
 |---|---|---|---|
-| Q1 | **Blog:** keep restyled placeholders / hide section / author real posts (would add a reading route — needs separate approval) | Before U6 | Keep restyled placeholders + show real `status`/`readTime`; no new route |
+| Q1 | **Blog:** keep restyled placeholders / hide section / author real posts (would add a reading route — needs separate approval) | Before U6 | **Decided:** hide/remove the public section; static placeholder data remains unrendered; no new route |
 | Q2 | **`@axe-core/playwright` devDependency** for automated a11y gates (deferred in U1 §17) | **U2 approval** | Approve — U2 is accessibility work; axe gives a repeatable gate |
 | Q3 | **Self-host Inter** (remove render-blocking Google Fonts request) — new dependency-free but adds font assets | U3 | Approve — measurable perf win, no runtime dep |
 | Q4 | **Light-theme default:** saved preference → `prefers-color-scheme` → dark | U3 | Approve: system-aware default, dark fallback; pre-paint script prevents flash |
@@ -243,7 +243,7 @@ and raise craft to a precise, modern, developer-tool / AI-product register:
 - **Dark mode:** deep navy (`#0F172A` family), charcoal and slate surfaces; fine 1 px borders at low opacity; restrained cyan / electric-blue / violet accents; **selective** glow (focus rings, one hero accent — not every card); optional subtle grid backdrop behind hero only.
 - **Light mode (first-class, deliberately designed):** clean white, cool gray and subtle blue-tinted surfaces; same accent hues at light-mode-safe saturation; borders replace shadows as the primary separation device; glow effects suppressed or reduced to tints.
 - **Avoid:** excessive neon, constant pulsing, heavy glassmorphism, noisy backgrounds, oversized gradients, gratuitous particles, decorative-everywhere animation.
-- **Motion:** exists to explain state changes or guide attention (section reveals, modal enter/exit, skeleton shimmer) — never as ambient decoration; centrally gated on `prefers-reduced-motion`.
+- **Motion:** exists to explain state changes or guide attention (section reveals, mobile menu/chat/admin dialog transitions, skeleton shimmer) — never as ambient decoration; centrally gated on `prefers-reduced-motion`. There is no ProjectCard modal.
 
 ### 5.2 Theme architecture rules
 
@@ -267,10 +267,12 @@ and raise craft to a precise, modern, developer-tool / AI-product register:
 ### 5.4 Reusable components to standardize (audit targets)
 
 `Button` (size prop, focus ring, hit area), `SectionTitle`, `Loader` → real
-`Skeleton` primitive, new `Reveal`, `ProjectCard` (elevation + full focus
-trap), `ThemeToggle` (`aria-pressed`, ≥44 px), `Navbar`/`Footer` (shared link
-array incl. `#github`), form input/validation/feedback states, AI chat status
-indicators. Reuse existing primitives; **no new runtime dependency**.
+`Skeleton` primitive, new `Reveal`, `ProjectCard` (elevation + direct
+case-study links, no modal), `ThemeToggle` (`aria-pressed`, ≥44 px),
+`Navbar`/`Footer` (shared link data; primary nav is five anchors while section
+links include `#github`/`#certifications`), form input/validation/feedback
+states, AI chat status indicators. Reuse existing primitives; **no new runtime
+dependency**.
 
 ---
 
@@ -293,7 +295,7 @@ indicators. Reuse existing primitives; **no new runtime dependency**.
 
 | Area | Phases |
 |---|---|
-| Public: all 8 sections + project pages + chat widget + footer | U2–U7 |
+| Public: all 7 rendered sections + project pages + chat widget + footer | U2–U7 |
 | Theme/token architecture, both themes | U3 (foundation), U4–U6 (per-section), U8 (full pass) |
 | CMS wiring of existing `about` payload (no schema change) | U2 (wiring), U4 (visual) |
 | Admin | Audit only (verified healthy); **restyle deferred**; reliability fixes only if evidence-backed, in U7, separately approved |
@@ -309,12 +311,12 @@ Each phase: **one independently revertible commit**; scope → files → accepta
 
 ### U2 — Correctness and accessibility (P0, mostly non-visual)
 - **Problem:** FE-1…FE-8 verified defects; reduced-motion ignored; undefined renders; CMS `about` payload orphaned.
-- **Files:** `src/services/githubService.js`, `src/components/sections/{GithubStats,Blog,Certifications,Hero,About}.jsx`, `src/components/common/{Loader,ScrollToTop,SocialLinks}.jsx`, `src/lib/publicContent.js` (about adapter), new `Reveal`/`Skeleton` primitives, matching unit tests, possibly `src/App.jsx` (drop ScrollToTop or replace with working version).
+- **Files:** `src/services/githubService.js`, `src/components/sections/{GithubStats,Certifications,Hero,About}.jsx`, `src/components/common/{Loader,ScrollToTop,SocialLinks}.jsx`, `src/lib/publicContent.js` (about adapter), new `Reveal`/`Skeleton` primitives, matching unit tests, possibly `src/App.jsx` (drop ScrollToTop or replace with working version).
 - **Behavior before → after:** cold GitHub shows a complete fallback profile (no broken image/`@undefined`); reduced-motion honoured by every animation; Suspense fallback is a real skeleton; no `undefined` in DOM; CMS about edits render; ScrollToTop either works or is removed; Hero has no off-token colour; SocialLinks prop matches.
 - **Acceptance:** all FE-1…FE-8 closed; axe clean on `/` (needs Q2); no console errors; `npm test` + lint green; new regression tests per fix.
-- **Tests:** unit tests for fallback data, adapter, Loader render, Blog/Certifications fields; Playwright a11y snapshot if Q2 approved.
+- **Tests:** unit tests for fallback data, adapter, Loader render, Certifications fields, Hero CMS stats/resume/portrait; Playwright a11y snapshot if Q2 approved.
 - **Risk:** low — frontend-only, no contracts. **Rollback:** `git revert` the phase commit.
-- **Explicitly out:** visual redesign, token work, Navbar ARIA (U4), modal focus trap (U5).
+- **Explicitly out:** visual redesign, token work, Navbar ARIA (U4), modal work (the ProjectCard modal is removed; FE-12 is obsolete).
 
 ### U3 — Theme architecture and design foundation
 - **Problem:** FE-10, FE-14 (token half), FE-15, FE-16; light mode never designed; no pre-paint; 9 shadows; no motion/type/spacing token system.
@@ -327,24 +329,24 @@ Each phase: **one independently revertible commit**; scope → files → accepta
 
 ### U4 — Navigation, hero, about and skills
 - **Files:** `src/components/layout/{Navbar,Footer}.jsx`, `src/components/sections/{Hero,About,Skills}.jsx`, `src/styles/{navbar,hero,about,skills,footer}.css`.
-- **Scope:** FE-9 (aria-expanded/controls, `aria-current`, `#github` entry, ≥44 px targets); hero hierarchy + gradient accent + portrait treatment (responsive type via U3 tokens); About visual pass on top of U2's pipeline wiring (journey/timeline visual); skills chip consistency; futuristic-tech language (fine borders, restrained glow, optional hero grid).
+- **Scope:** FE-9 (aria-expanded/controls, `aria-current`, five primary anchors with scroll-spy scoped to nav ids, ≥44 px targets); hero hierarchy + gradient accent + portrait treatment (responsive type via U3 tokens); About visual pass on top of U2's pipeline wiring (journey/timeline visual); skills chip consistency; futuristic-tech language (fine borders, restrained glow, optional hero grid).
 - **Preserve:** routes, section ids, content contracts, single-page IA.
 - **Acceptance:** keyboard pass (menu open/close/trap, focus visibility); 390/768/1024/1440 no overflow; both themes; axe clean; no new console noise.
 - **Rollback:** revert commit.
 
 ### U5 — Projects and project-detail pages
 - **Files:** `src/components/common/ProjectCard.jsx`, `src/components/sections/Projects.jsx`, `src/components/pages/ProjectPage.jsx`, `src/styles/{projects,project-page}.css`.
-- **Scope:** FE-12 (full modal focus trap — model on `ChatAssistant.jsx:269-297`); FE-16 (replace hardcoded dark overlays with theme tokens); unified elevation, image treatment/ratio, tag lists, featured emphasis; project-page header band + sticky section nav.
+- **Scope:** direct case-study navigation with no ProjectCard modal (FE-12 closed as obsolete); FE-16 (replace hardcoded dark overlays with theme tokens); unified elevation, image treatment/ratio, tag lists, featured emphasis; project-page header band + sticky section nav.
 - **Preserve:** canonical URLs, slugs, prerender output, structured data, `verify-parity` + migration-validation contracts.
 - **Acceptance:** `npm run build` + `test:migration-validation` green; 5 pages unchanged in URL/SEO parity; both themes; image perf (lazy, explicit dimensions — no CLS regression vs baseline 0.003/0).
 - **Rollback:** revert commit; if parity fails, restore prior styles only.
 
-### U6 — GitHub, certifications, blog and contact
-- **Files:** `src/components/sections/{GithubStats,Certifications,Blog,Contact}.jsx`, `src/styles/{github,certifications,blogs,contacts}.css`, possibly `publicContent.js`.
-- **Scope:** GitHub skeleton matching final layout + status chip (fallback already fixed in U2); certifications icon/description treatment; Blog presentation per Q1 decision (fix date/status display); Contact wired to CMS `profile.social` (FE-11) + validation feedback polish **without changing the delivery contract**; FE-13 remaining tap targets.
-- **Acceptance:** cold-start GitHub renders complete profile; contact e2e still passes; blog shows no `undefined`; both themes; axe clean.
+### U6 — GitHub, certifications and contact
+- **Files:** `src/components/sections/{GithubStats,Certifications,Contact}.jsx`, `src/styles/{github,certifications,contacts}.css`, possibly `publicContent.js`.
+- **Scope:** GitHub skeleton matching final layout + status chip (fallback already fixed in U2); certifications icon/description treatment; Contact wired to CMS `profile.social` (FE-11) + validation feedback polish **without changing the delivery contract**; FE-13 remaining tap targets. Blog is not a public section; Q1 is closed.
+- **Acceptance:** cold-start GitHub renders complete profile; contact e2e still passes; no Blog section/anchor is rendered; both themes; axe clean.
 - **Rollback:** revert commit.
-- **Gate:** Q1 decision required at phase approval.
+- **Gate:** Q1 closed — Blog removed from navbar, footer and home.
 
 ### U7 — AI assistant, CMS/admin reliability and integration review
 - **Files (only Q6-approved items):** candidate set — `ai_service/app.py` (AI-1 CORS tighten), `backend/app/routes/contact.py` + `services/auth.py` (BE-3 log redaction); chat UI polish in `src/components/common/ChatAssistant.jsx` + `src/styles/chat.css` (tokens, aria-live streaming behavior, larger targets) is in-scope **without** backend changes.
@@ -379,7 +381,7 @@ Each phase: **one independently revertible commit**; scope → files → accepta
 | Light mode ships half-designed | U3 is a dedicated phase with acceptance criteria; U4–U6 each re-verify; U8 full pass |
 | Unrevertible mixed diff | one phase = one commit; backend items in U7 split further |
 | A11y regression | axe gate (Q2) + manual keyboard pass; reduced-motion centralized in U2's `Reveal`/`MotionConfig` |
-| Content-pipeline break on About/Blog moves | wire data first (U2), test, then restyle (U4/U6) |
+| Content-pipeline break on About moves | wire data first (U2), test, then restyle (U4/U6); Blog has no public section or entity |
 | Free-tier cold starts skew perf measurement | compare medians of 3; record cold/warm state |
 
 **Out of scope without separate approval (unchanged from brief §11):** framework/SSR change; new public routes or blog architecture; schema/migrations; API contract changes; AI model/retrieval/embedding changes; paid services; new dependencies (incl. Q2/Q3 pending); self-hosted fonts (pending Q3); admin redesign; production config/push/merge/deploy; deleting user content; `src/data/**` changes.

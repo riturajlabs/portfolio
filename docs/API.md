@@ -39,19 +39,19 @@ the entire current API: 6 paths, across one service, 2 of them authenticated.**
 | 1 | `POST` | `/chat` | `ai_service` | `X-API-Key` | `ChatAssistant.jsx` (fallback) | 10/min |
 | 2 | `POST` | `/chat/stream` | `ai_service` | `X-API-Key` | `ChatAssistant.jsx` (default) | 10/min |
 | 3 | `GET` | `/api/github` | `backend/` | **Public** | `useGithub.js` → `GithubStats` | none (300 s cache) |
-| 4 | `POST` | `/api/contact` | `backend/` | **Public** | `emailService.js` → `Contact` | 5/min |
+| 4 | `POST` | `/api/contact` | `backend/` | Public via Vercel; signed edge identity required in strict production | `emailService.js` → `Contact` | 5/min |
 | 5 | `GET` | `/health` | `ai_service` | **Public** | Render health check | none |
 | 6 | `GET` | `/ready` | `ai_service` | **Public** | Render traffic gate | none |
 
-**Chat is the only authenticated endpoint.** `chat.py:24` declares
-`APIRouter(dependencies=[Depends(verify_api_key)])`. The two public endpoints
-moved to `backend/` in Phase 8 and declare no dependency. `middleware.js`
-injects `X-API-Key` for `/api/chat/*` only; contact is not in its matcher and no
-service verifies a key on it. Contact is therefore reachable by anyone who knows
-the Render hostname, bypassing Vercel entirely. Its controls are the 5/min IP
-limit and the honeypot. This is documented as a **CURRENT** finding rather than
-silently "fixed", because requiring a key would alter the contact form's
-behaviour.
+**Chat is the only endpoint using `X-API-Key`.** `chat.py:24` declares
+`APIRouter(dependencies=[Depends(verify_api_key)])`. Contact remains publicly
+submittable through Vercel without the chat key, but Vercel middleware signs a
+short-lived client identity using the separate contact signing secret. In
+strict production mode, the backend rejects contact requests without a valid
+assertion, including direct-origin calls. The backend's 5/minute limiter uses
+only that verified IP; unsigned `CF-Connecting-IP`, `X-Forwarded-For`, and
+`X-Real-IP` values do not select a contact bucket. Local/transition mode instead
+uses the socket peer.
 
 **Structural notes**
 
@@ -139,11 +139,30 @@ limit to 5000/hour and keeps the token out of the browser bundle.
 
 ```json
 {
-  "profile": { "login": "...", "name": "...", "avatar_url": "...", "public_repos": 42, "followers": 7 },
+  "profile": {
+    "login": "...",
+    "name": "...",
+    "avatar_url": "...",
+    "html_url": "...",
+    "bio": "...",
+    "public_repos": 42,
+    "followers": 7,
+    "following": 13
+  },
   "repositories": [
-    { "id": 1, "name": "...", "html_url": "...", "description": "...",
-      "stargazers_count": 3, "forks_count": 1, "language": "JavaScript",
-      "topics": ["react", "fastapi"], "fork": false, "pushed_at": "2026-01-01T00:00:00Z" }
+    {
+      "id": 1,
+      "name": "...",
+      "html_url": "...",
+      "description": "...",
+      "stargazers_count": 3,
+      "forks_count": 1,
+      "language": "JavaScript",
+      "topics": ["react", "fastapi"],
+      "fork": false,
+      "pushed_at": "2026-01-01T00:00:00Z",
+      "updated_at": "2026-01-01T00:00:00Z"
+    }
   ],
   "cached": false
 }
@@ -156,7 +175,13 @@ limit to 5000/hour and keeps the token out of the browser bundle.
 | Network error | `502` `Unable to reach GitHub. Please try again later.` |
 | 403 rate limit | `429` `GitHub API rate limit reached.` |
 | 404 | `404` `GitHub user not found.` |
-| other non-2xx | upstream status, truncated body |
+| other non-2xx | upstream status, fixed `GitHub API error. Please try again later.` body |
+
+The response is an explicit allow-list of public GitHub fields: it preserves the
+previously documented fields plus the fields rendered by the UI, and it never
+echoes the full upstream body or upstream-only metadata such as `owner`,
+`company`, `node_id` or `permissions`. The legacy AI-service `/api/github` route
+has been removed.
 
 **Frontend contract** — `githubService.js:19-26` already catches failures and
 renders a fallback. `GithubStats` must keep working unchanged.
@@ -167,25 +192,16 @@ Validated contact form delivery via Resend, **now persisted** by `backend/`
 (Phase 8): a `contact_message` row is stored before the email is sent
 (§5.2), so a Resend outage loses nothing.
 
-**Auth** **none.** `backend/app/routes/contact.py` declares
-`APIRouter(prefix="/api", tags=["contact"])` with **no**
-`dependencies=[Depends(verify_api_key)]`. The `X-API-Key` header injected by
-`middleware.js` is received and never checked.
+**Access** is public through Vercel and does not require the chat `X-API-Key`.
+Vercel middleware signs the canonical client IP using the dedicated contact
+signing secret. With `CONTACT_REQUIRE_SIGNED_EDGE_IDENTITY=true` in production,
+the backend rejects missing or invalid assertions before rate limiting or
+database access, including direct-origin requests. Unsigned forwarded-IP
+headers never determine the contact bucket. Local/transition mode uses only the
+socket peer.
 
-**Consequences**
-
-* The endpoint is reachable by anyone who knows the Render hostname, bypassing
-  Vercel and the edge middleware.
-* Rate limiting (5/min per IP) is the **only** control.
-* The middleware entry for `/api/contact` in `middleware.js` provides no
-  protection today — it adds a header nothing reads.
-
-**This is a CURRENT finding, not a TARGET requirement.** Phase 8 re-pointed the
-destination and keeps the schema and status codes identical. Fixing it is a
-separate change: add `dependencies=[Depends(verify_api_key)]` to
-`backend/app/routes/contact.py`. Until then, treat contact as a public endpoint.
-
-**Rate limit** 5/minute per IP (`CONTACT_RATE_LIMIT`). Honeypot field checked.
+**Rate limit** 5/minute per verified client IP in strict mode
+(`CONTACT_RATE_LIMIT`). Honeypot field checked.
 
 **Request**
 
@@ -295,7 +311,7 @@ published project's slug is changed.
 | `GET` | `/health` | none | Liveness | 1 |
 | `GET` | `/ready` | none | Readiness (DB reachable + migrations applied) | 1 |
 | `GET` | `/api/content` | none | **All public content in one payload** | 3 |
-| `POST` | `/api/contact` | none (public, rate limited) | Store **and** send | 8 |
+| `POST` | `/api/contact` | Public via Vercel; signed identity required in strict production | Store **and** send | 8 |
 | `GET` | `/api/github` | none | GitHub proxy (moved) | 8 |
 
 **5 endpoints. One of them is the only content endpoint.**
@@ -412,6 +428,7 @@ Keys mirror the current JS module shapes so component props do not change.
       "display_order": 0,
       "live": "https://...",
       "github": "https://github.com/...",
+      "caseStudy": null,
       "seoTitle": "...",
       "seoDescription": "..."
     }
@@ -459,6 +476,12 @@ Keys mirror the current JS module shapes so component props do not change.
   "meta": { "generated_at": "2026-01-01T00:00:00Z", "version": 1 }
 }
 ```
+
+`projects[].caseStudy` is always present in the public JSON representation. It
+is either `null` or a validated structured document; an omitted source value
+serializes as `null`. Invalid persisted case-study data fails the entire request
+with the generic `500 {"detail": "Internal server error."}` response and an
+internal structured log event, rather than being presented as valid `null`.
 
 ### 5.1.3 What is deliberately absent, and why
 
@@ -607,11 +630,14 @@ non-goal in `ARCHITECTURE.md` §7.
 
 ## 5.3 `GET /api/github`
 
-Path, response shape and error mapping are **byte-compatible** with **CURRENT**
-§2.2. `ai_service/routes/github.py` moved to `backend/app/services/github.py`
-(router: `backend/app/routes/github.py`) with the 300 s `_CACHE` TTL, the
-`asyncio.gather` of profile + repos, and the 403/404/upstream error mapping
-preserved. Exercised by `backend/tests/test_github_api.py` (§7.5).
+Path, required response fields and error mapping are **backward-compatible** with
+**CURRENT** §2.2. `ai_service/routes/github.py` moved to
+`backend/app/services/github.py` (router: `backend/app/routes/github.py`) with the
+300 s `_CACHE` TTL, the `asyncio.gather` of profile + repos, and the
+403/404/upstream error mapping preserved. The nested objects are now an explicit
+allow-list: previously documented fields remain, `html_url`/`bio`/`following` and
+`updated_at` are additive, and upstream-only metadata is dropped. Exercised by
+`backend/tests/test_github_api.py` (§7.5).
 
 **DONE (Phase 8)** one rewrite destination changed in `vercel.json`.
 `useGithub`/`githubService`/`GithubStats` are unmodified.
@@ -870,7 +896,7 @@ the caller, so it cannot be pointed at another object.
 | Certification conflict | Creating (or editing) a certification whose `(title, issuer)` pair already exists returns `422 VALIDATION_ERROR` (`DATABASE.md` §5.5, §13). |
 | Status | Two values only: `'published'` \| `'hidden'`. **No `draft`, no `archived`** (`DATABASE.md` §8.1). |
 | Visibility | Two independent flags: `status` hides from the site; `indexable` controls sitemap/JSON-LD/page generation. |
-| Validation | Shared validators: slug `^[a-z0-9]+(?:-[a-z0-9]+)*$` ≤ 80; `image` must match `^/images/projects/[a-z0-9-]+\.webp$`; `image_width`/`image_height` > 0; `icon_key` ∈ the Phase 5 registry; URLs must be `http(s)`. |
+| Validation | Shared validators: slug `^[a-z0-9]+(?:-[a-z0-9]+)*$` ≤ 80; local `image` paths use the same slug grammar and limit, or an absolute `http(s)` URL; `image_width`/`image_height` > 0; `icon_key` ∈ the Phase 5 registry; URLs must be `http(s)`. |
 | Concurrency | Project `PUT` accepts `If-Unmodified-Since`; a newer `updated_at` returns `409 STALE_WRITE`. |
 | Audit | Every mutation writes one `admin_audit_log` row in the **same transaction** as the change. |
 | Response | Always returns the persisted entity, so the admin UI updates from the server response rather than guessing. |
@@ -1077,7 +1103,7 @@ reason — the public variants of the same conditions are the bare forms.
 | `POST /api/admin/auth/login` | 5 / 15 min | email | 429 |
 | `GET /api/content` | 300 / min | IP | 429 |
 | `GET /api/resume` | **60 / min** (`RESUME_RATE_LIMIT`) | IP | 429 |
-| `GET /api/github` | 60 / min | IP | 429 |
+| `GET /api/github` | none (300 s cache) | — | — |
 | `GET /api/admin/*` (authenticated) | 600 / min | user | 429 |
 
 **Policy**
@@ -1089,31 +1115,27 @@ reason — the public variants of the same conditions are the bare forms.
   denial-of-service vector against yourself.
 * Rationale for every limit is in `SECURITY.md` §5.
 
-**The chat limit is 10/min, matching `chat.py:284,293`.** An earlier revision of
-this document listed 20/min. That was wrong.
+**The chat limit is 10/min, matching `ai_service/routes/chat.py:394-405`.** An
+earlier revision of this document listed 20/min. That was wrong.
 
 ---
 
-# 9. CORS (TARGET)
+# 9. CORS (IMPLEMENTED)
 
-```text
-allow_origins = [
-  "https://riturajlabs.vercel.app",
-  "https://<preview-domain>",
-  "http://localhost:5173",
-]
-allow_credentials = true          # required for the admin cookie
-allow_methods = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
-allow_headers = ["Content-Type", "X-CSRF-Token", "If-None-Match", "If-Unmodified-Since"]
-expose_headers = ["ETag", "Retry-After"]
-```
+**Backend** (`backend/app/main.py`): explicit origin list, `allow_credentials =
+False`, `GET`-only methods, no request headers, `ETag` exposed, 600 s preflight
+cache. `ALLOWED_ORIGINS="*"` is refused at startup in production/staging.
 
-* **Never `"*"`.** It is invalid with credentials and unsafe.
-* A `"*"` in production logs a startup warning and does not start.
-* Preview domains are added explicitly, never by wildcard suffix.
-* `X-API-Key` is **not** in `allow_headers`: no browser-side caller sends it, and
-  the edge injects it server-to-server. Allowing it would advertise a header the
-  public client has no use for.
+**AI service** (`ai_service/app.py`): explicit origin list, `allow_credentials =
+False`, `POST`-only methods, `Content-Type` as the sole request header. Origins
+must be bare `http(s)://host[:port]` values. `ALLOWED_ORIGINS="*"` is refused at
+startup in production/staging and is allowed with a loud warning only in other
+environments.
+
+Preview domains are added explicitly, never by wildcard suffix. `X-API-Key` is
+**not** in `allow_headers`: no browser-side caller sends it, and the edge injects
+it server-to-server. Allowing it would advertise a header the public client has
+no use for.
 
 ---
 
@@ -1133,7 +1155,8 @@ expose_headers = ["ETag", "Retry-After"]
 **Invariants that hold at every step**
 
 * `/api/chat`, `/api/chat/stream`, `/api/github`, `/api/contact` keep their
-  paths, request schemas, response shapes and status codes.
+  paths, required response fields and status codes; additive allow-listed fields
+  do not break the contract.
 * The public bundle never gains a secret.
 * No indexable URL is removed.
 * No discovery file changes shape.

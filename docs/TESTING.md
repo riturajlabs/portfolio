@@ -20,20 +20,17 @@
 # 1. CURRENT Test Coverage
 
 ```text
-There are no automated tests.
+Automated tests are implemented and enforced in CI.
 ```
-
-Verified exhaustively:
 
 | Checked | Result |
 |---|---|
-| `tests/`, `__tests__/`, `e2e/`, `spec/` | Do not exist |
-| `*.test.*` / `*.spec.*` files | Zero |
-| `jest.config.*`, `vitest.config.*`, `playwright.config.*` | Do not exist |
-| `test` script in `package.json` | **Absent** |
-| `.github/workflows/` | **Does not exist** |
-| Test runner in `devDependencies` | **None** |
-| Python test deps in `ai_service/requirements.txt` | **None** |
+| Frontend unit tests | Vitest via `npm test` |
+| Browser E2E | Playwright in `e2e/` |
+| Backend API tests | `backend/tests/` via pytest + real PostgreSQL |
+| AI-service tests | `ai_service/tests/` via pytest |
+| CI workflow | `.github/workflows/ci.yml` |
+
 
 **What exists instead — and it is genuinely valuable:**
 
@@ -41,7 +38,7 @@ Verified exhaustively:
 |---|---|---|
 | `npm run lint` | Code quality, unused vars, hook rules, `prop-types` correctness | `eslint.config.js` |
 | `npm run build` | Compile + prerender + generate all 5 project pages + 4 discovery files | `package.json` |
-| Project-page schema + image assertions | Project data validity, real WebP dimensions | `scripts/generate-project-pages.mjs` |
+| Project-page schema + image assertions | Project data validity, strict shared image contract, canonical image URLs, real WebP dimensions, static HTTPS SEO origin | `scripts/generate-project-pages.mjs`, `scripts/generate-seo-discovery.mjs`, `src/lib/staticSeoUrl.js` |
 | Discovery-file assertions | Sitemap / robots / `llms.txt` consistency | `scripts/generate-seo-discovery.mjs` |
 | `pnpm lint` / `lint:ai_service` | Python service linting | `ai_service` |
 
@@ -129,9 +126,20 @@ service-local `.venv` when present (local development), otherwise `python`
 directory, so `pytest`/`ruff` pick up that service's config.
 
 The `test:api` script defaults `TEST_DATABASE_URL` to
-`postgresql://$(whoami)@/portfolio_test?host=127.0.0.1` (TCP trust-peer); any
+`postgresql://$(whoami)@/portfolio_test?host=/var/run/postgresql` (local Unix
+socket); any
 value of `TEST_DATABASE_URL` overrides it, which is how CI supplies the
 service-container URL.
+
+Before application settings are configured or a database connection is opened,
+the test fixtures validate the effective URL. Only loopback IP addresses on port
+5432 or the `/var/run/postgresql` Unix socket are accepted. The database name
+must be on the explicit disposable-test allowlist (`portfolio_test` and the
+`portfolio_test_*` databases created by the suite); `localhost`, DNS names,
+remote hosts, non-default ports, query overrides, and unknown database names
+fail closed. A present but empty `TEST_DATABASE_URL` is an error rather than a
+reason to fall back to `PG*` settings. `DATABASE_URL` is never used as the test
+target.
 
 ---
 
@@ -147,7 +155,7 @@ cd backend
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
 
-export TEST_DATABASE_URL="postgresql://user@localhost:5432/portfolio_test"
+export TEST_DATABASE_URL="postgresql://user@127.0.0.1:5432/portfolio_test"
 python -m pytest -q          # 445 tests
 python -m ruff check .
 ```
@@ -170,7 +178,8 @@ is a failure, not a green run.
 | `test_payload_snapshot.py` | 2 | Whole payload matches the committed `.snap`; a seeded state is byte- and ETag-stable |
 | `test_cors.py` | 28 | Default allow-list, parsing and normalisation, malformed-origin rejection at startup, wildcard refused in production **and** staging, allowed/denied/look-alike origins, preflight, credentials never enabled, `ETag` exposed, real app carries the middleware |
 | `test_rate_limit.py` | 30 | 300/min boundary, per-client buckets, window rollover and anchor, `Retry-After` correctness, sweep, thread-safety under concurrency, `X-Forwarded-For` not trusted, 429 body/headers, `/health` + `/ready` never throttled |
-| `test_client_ip.py` | 24 | Socket peer used unless `TRUSTED_PROXY_HEADER` is set; `CF-Connecting-IP` honoured only when declared; spoofed `X-Forwarded-For` never trusted; malformed/absent header falls back to the peer; comma/bracket/`IPv4:port` normalisation; a header the edge does not overwrite is refused at startup; admin-login and contact resolve through one canonical function; endpoint buckets per trusted header |
+| `test_client_ip.py` | 24 | Socket peer used unless `TRUSTED_PROXY_HEADER` is set; `CF-Connecting-IP` honoured only when declared; spoofed `X-Forwarded-For` never trusted; malformed/absent header falls back to the peer; comma/bracket/`IPv4:port` normalisation; a header the edge does not overwrite is refused at startup; shared canonical resolver coverage for routes still using it |
+| `test_contact_edge_identity.py` | focused | Shared JS/Python HMAC vector; timestamp, method, path, key ID, signature, nonce and replay validation; spoofed legacy IP headers ignored; strict direct-origin rejection before DB access; transition mode uses socket peer; distinct verified clients receive separate limiter buckets |
 | `test_seed.py` | 13 | Snapshot validation rejects content with no column or no entity; counts 5/4/16/3/1 asserted through `GET /api/content`; three-run idempotency with byte-identical timestamps; whole-transaction rollback on a mid-seed CHECK failure; orphans reported, never deleted; operational tables untouched; stored dimensions vs real WebP headers; payload deep-equals snapshot; preflight refuses an unmigrated database |
 | `test_contact_api.py` | 12 | Successful submit stores a row (`status='unread'`, `delivery_status='sent'`) and sends; derived-vs-provided subject; UA truncated; `source_ip_hash` carried; Resend failure → `502` with row kept `failed`; missing key → `502` config body; DB outage → `503` no row; honeypot → `200` no row no send; `422` for bad email/message/name/subject/extras; `429` + `Retry-After` after 5/min; limiter reset between tests |
 | `test_github_api.py` | 10 | `{profile,repositories,cached}` shape; second call within 300 s is cached (no upstream); 502/429/403/404 upstream mappings; unknown user → `404 {"detail":"GitHub user not found."}` + `Cache-Control: no-store`; passthrough of GitHub's own error bodies; `GITHUB_TOKEN` sent as `Authorization: Bearer` only; auth header dropped for anonymous |
@@ -299,7 +308,13 @@ dimensions entry throws at build time.
 
 | Test | Assertion |
 |---|---|
-| `resolveContentUrl` | Defaults to the local dev backend; honours `CONTENT_API_URL`; ignores blank |
+| `resolveContentUrl` | Defaults to the local dev backend; accepts only an exact http(s) `/api/content` endpoint; rejects bare origins, wrong paths, query/fragment, credentials, whitespace, and non-string values |
+| `validateContent` email boundary | Accepts bare RFC-shaped emails; rejects `mailto:`, malformed, whitespace-containing, header-injection, query, fragment and slash-bearing addresses; validates bare `seo.person.email` and preserves its optional `null` |
+| `assertStaticSeoUrl` | Accepts dotted HTTPS origins and returns the canonical origin; rejects paths, bare/trailing `?` or `#`, credentials, malformed hosts, and non-HTTPS URLs; omits credentials from errors and names the source |
+| `assertEffectiveStaticSeoOrigin` | Accepts compiled origins matching the canonical config; rejects mismatched, non-HTTPS and malformed compiled origins before standalone generators run |
+| `resolveBootstrapUrl` | Accepts exact `/api/admin/bootstrap` URLs, derives from `CONTENT_API_URL`, permits loopback HTTP only, rejects unsafe URLs without echoing them, and safe-logs a credential-free target |
+| `resolveContentApiUrl` | Accepts the exact canonical endpoint; omits the raw URL from every failure message, including malformed credential-bearing URLs |
+| Runtime email rendering | `SocialLinks` and SEO JSON-LD omit malformed bare emails and invalid `mailto:` values; `publicContent` omits an invalid email social entry |
 | `contentTimeoutSeconds` | Defaults to 10; parses the env; rejects non-numeric/non-positive |
 | `contentAttempts` | Defaults to 4; parses `CONTENT_API_ATTEMPTS`; rejects non-integer/non-positive; caps at 10 |
 | `fetchContent` success | Returns the validated payload; `GET` + `accept: application/json` + an abort signal |
@@ -328,18 +343,19 @@ or test id** — that way the tests also assert accessibility.
 
 | Component | Assertions |
 |---|---|
-| `Hero` | Name, title, resume link href, social links |
-| `Navbar` | All 7 anchors resolve to existing section ids |
+| `Hero` | Name, title, CMS stats (with generated-count fallback), safe resume link, social links, accessible portrait text |
+| `Navbar` | Five nav anchors resolve; seven section ids exist; scroll-spy observes only nav ids |
 | `Navbar` | Mobile menu opens/closes; `aria-expanded` correct |
 | `Skills` | Renders every visible category with its skills |
 | `Projects` | Renders every published project card |
 | `Projects` | Each card links to `/projects/<slug>/` |
-| `ProjectCard` | `propTypes` satisfied; image has `alt` |
-| `Certifications` | All certifications render |
-| `Blog` | All posts render; `readTime` displayed |
+| `ProjectCard` | Primary “View case study” link, linked image, safe external links, no dialog or admin notice |
+| `SocialLinks` | Valid external/email links render; invalid, missing, and malformed social URLs do not create anchors |
+| `Certifications` | All certifications render; valid credential URLs render normalized anchors; unsafe, malformed, credentialed, and missing URLs do not create anchors |
+| `Blog` | Dead component only; not rendered on `/` |
 | `Contact` | All 5 fields; client-side validation; honeypot hidden from AT |
-| `Footer` | Social links; resume link |
-| `SEO` | Title/description applied via Helmet |
+| `Footer` | Section links and social links; resume CTA lives in Hero/Navbar |
+| `SEO` | Title/description applied via Helmet; `url` and `image` props are validated and used consistently for canonical, Open Graph, Twitter, and JSON-LD tags, with invalid props falling back to the snapshot |
 | `ContentContext` (new) | `loading` → `ready` → `error` transitions |
 | `Projects` with API down | Falls back to the snapshot, renders content, logs one warning |
 
@@ -466,7 +482,8 @@ protected".
 | Invalid email | 422 |
 | Rate limit | 429 + `Retry-After` |
 | Raw IP stored | **Not stored** — `source_ip_hash` is a hash, not an IP |
-| `GET /api/github` | Same `{profile, repositories, cached}` shape as `ai_service` |
+| `GET /api/github` | Same top-level `{profile, repositories, cached}` shape as `ai_service`; nested objects use the documented allow-list in `API.md` §2.2 |
+| `GET /api/github` field contract | Required fields/types, optional/null defaults, no upstream-only metadata, frontend-consumed fields present |
 | `GET /api/github` upstream 403 | 429 |
 | `GET /api/github` upstream 404 | 404 |
 | `GET /api/github` network error | 502 |
@@ -536,8 +553,8 @@ Playwright, Chromium only. **7 public URLs + the admin app.**
 
 | Test | Assertions |
 |---|---|
-| `/` loads | Hero, About, Skills, Projects, GithubStats, Certifications, Blog, Contact render |
-| `/` sections | All 7 anchors scroll to an existing section id |
+| `/` loads | Hero, About, Skills, Projects, GithubStats, Certifications, Contact render (no Blog) |
+| `/` sections | Five nav anchors scroll to existing section ids; seven section ids exist |
 | Navbar anchor click | Target section receives focus |
 | Project card click | Navigates to `/projects/<slug>/` |
 | **All 5 project pages** | 200; title, description, canonical, JSON-LD present |
@@ -596,7 +613,7 @@ requests in the browser so nothing ever reaches a real AI/Resend/GitHub service
 
 **Actually automated:**
 
-- Homepage renders; all **7 nav anchors** exist and each named section is present.
+- Homepage renders; all **5 nav anchors** and all 7 named sections are present.
 - All **5 project pages** render their `h1`, title, canonical link (and metadata).
 - Resume link returns `application/pdf` (no origin leak check — not automated).
 - Contact client validation rejects a bad email; a valid submission persists and
@@ -784,11 +801,11 @@ Run against the **preview** URL before promoting.
 
 **Content**
 - [ ] `/` renders every section
-- [ ] All 7 anchors work
+- [ ] All 5 nav anchors work; all 7 section ids are present
 - [ ] 5 project cards; each links to a live page
 - [ ] Each project page has correct title, description, canonical, OG, Twitter, JSON-LD
 - [ ] Skills show 4 categories / 16 skills
-- [ ] 3 certifications, 4 blog entries, 3 social links
+- [ ] 3 certifications, 3 social links; no Blog section or entries
 - [ ] Resume downloads as a PDF
 
 **APIs**
@@ -813,55 +830,13 @@ Run against the **preview** URL before promoting.
 
 ---
 
-# 13. CI Pipeline (TARGET)
+# 13. CI Pipeline (IMPLEMENTED)
 
-```yaml
-name: CI
-on:
-  pull_request: { branches: [main] }
-  push: { branches: [main] }
-
-jobs:
-  frontend:
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22, cache: npm }
-      - run: npm ci
-      - run: npm run lint
-      - run: npm audit --audit-level=high
-      - run: npm run test
-      - run: npm run build
-      - run: npm run test:coverage
-
-  migration-validation:
-    needs: frontend
-    services:
-      postgres: { image: postgres:16, env: { POSTGRES_PASSWORD: postgres } }
-    steps:
-      - run: npm run build
-      - run: npm run test:migration-validation   # §10
-
-  api:
-    services:
-      postgres: { image: postgres:16, env: { POSTGRES_PASSWORD: postgres } }
-    steps:
-      - uses: actions/setup-python@v5
-        with: { python-version: '3.11' }
-      - run: pip install -r ai_service/requirements.txt
-      - run: pip install -r backend/requirements.txt
-      - run: pip-audit -r ai_service/requirements.txt
-      - run: pip-audit -r backend/requirements.txt
-      - run: npm run test:api
-      - run: npm run test:ai_service
-
-  e2e:
-    needs: [frontend, api]
-    steps:
-      - run: npx playwright install --with-deps chromium
-      - run: npm run build
-      - run: npm run test:e2e
-```
+The authoritative workflow is `.github/workflows/ci.yml`. It uses Node 22 and
+`python-version-file: backend/.python-version` (3.11.9), installs the backend with
+`pip install -e "backend[dev]"` and the AI service from `requirements.txt`,
+provisions PostgreSQL service databases, then runs frontend lint/unit/build, the
+migration-validation and Playwright E2E suites, and both Python pytest suites.
 
 **CI blocks the merge.** A Vercel preview still deploys for manual inspection —
 CI and preview serve different purposes.
@@ -897,16 +872,9 @@ Coverage is a floor for the modules where a silent regression is expensive.
 
 | # | Gap | Impact | Remediation |
 |---|---|---|---|
-| 1 | No tests at all today | Regressions found manually | Phase 10 |
-| 2 | No CI | A broken build can reach `main` | Phase 10 |
-| 3 | No coverage reporting | Unknown blind spots | Phase 10 |
-| 4 | No visual regression testing | A public styling change is invisible to tests | In scope since ADR-018 — guarded by per-phase browser review + the Lighthouse baseline in `docs/upgrade-baselines/`, not a test |
-| 5 | No load testing | Unknown capacity | §11.3 (one command) |
-| 6 | No accessibility audit automation | A11y regressions found manually | `@axe-core/playwright` in Phase 10 |
-| 7 | No multi-browser E2E | Chromium-only blind spot | Acceptable; the site uses no browser-specific APIs |
-| 8 | No mutation testing | Test quality unverified | Not warranted at this scale |
-| 9 | `ai_service` has no tests | Chat regressions found manually | Phase 10 |
-| 10 | ChromaDB is ephemeral | `/ready` 503s on cold start | Persistent `CHROMA_DB_PATH` |
+| 1 | No mutation testing | Test quality unverified | Not warranted at this scale |
+| 2 | No load testing | Unknown capacity | §11.3 (one command) |
+| 3 | ChromaDB is ephemeral | `/ready` 503s on cold start | Persistent `CHROMA_DB_PATH` |
 
 ---
 

@@ -87,7 +87,7 @@ property of the current setup and the migration must not weaken it.
 | `/api/resume` | `https://portfolio-api-j7xc.onrender.com/api/resume` | Public same-origin resume PDF; the backend streams it from the **private** `uploads` bucket. Exact path, no `:path*` |
 | `/api/chat` | `https://portfolio-lxdx.onrender.com/chat` | Service registers chat at **root** |
 | `/api/chat/:path*` | `.../chat/:path*` | |
-| `/api/contact` | `https://portfolio-api-j7xc.onrender.com/api/contact` | **backend** since Phase 8; `backend/app/routes/contact.py` uses `prefix="/api"` |
+| `/api/contact` | Production: `https://portfolio-api-j7xc.onrender.com/api/contact` | **backend** since Phase 8. Preview middleware overrides this static destination with `CONTACT_PREVIEW_API_ORIGIN`; see §3.3. |
 | `/api/github` | `https://portfolio-api-j7xc.onrender.com/api/github` | **backend** since Phase 8; `backend/app/routes/github.py` uses `prefix="/api"` |
 | `/health` | `https://portfolio-lxdx.onrender.com/health` | |
 | `/ready` | `https://portfolio-lxdx.onrender.com/ready` | |
@@ -111,6 +111,15 @@ they are listed and the **first match wins**; `/api/resume` is disjoint from the
 for it. The destination here matches `vercel.json` verbatim
 (`https://portfolio-api-j7xc.onrender.com/api/resume`), and changing either side
 without the other is a 404.
+
+The `/api/contact` static rewrite remains the production destination. For
+`VERCEL_ENV=preview`, middleware instead rewrites contact requests to the
+Preview-only `CONTACT_PREVIEW_API_ORIGIN`; it fails closed if that variable is
+missing, malformed, ambiguous, loopback/private, an IP literal, or points at a
+known production frontend/API/AI host. The request's signed identity headers
+are forwarded with that rewrite. The origin must be an HTTPS origin only (no
+credentials, path, query, or fragment). Do not rely on the static production
+rule as a Preview fallback.
 
 **`/api/content` is deliberately *not* a rewrite.** The browser never calls it —
 the frontend bakes the content into the build (stage 0, `npm run content:build`)
@@ -259,7 +268,7 @@ variable set on the platform is harmless; a shipped one left unset is not.
 | `DATABASE_URL` | yes | yes | 2 · shipped | PostgreSQL connection string. Production requires `?sslmode=require` |
 | `ENVIRONMENT` | no | yes | 2 · shipped | `development` \| `staging` \| `production` |
 | `ALLOWED_ORIGINS` | no | yes | 3 · shipped | Comma-separated exact origins. **`*` is refused at startup in `staging` and `production`** (`SECURITY.md` §2.3), so this is a hard requirement, not a convention |
-| `TRUSTED_PROXY_HEADER` | no | yes | 3 · shipped | Header the trusted edge overwrites with the real client IP. **Set to `cf-connecting-ip` on Render**, or every caller shares the load balancer's bucket and all per-IP limits (`/api/content`, contact, admin login) collapse into one global window. Only `cf-connecting-ip` is accepted; `x-forwarded-for` is refused at startup (`SECURITY.md` §3.6a) |
+| `TRUSTED_PROXY_HEADER` | no | yes | 3 · shipped | Header used by the existing `/api/content` and admin-login IP resolvers. It does not determine contact identity; contact uses the signed edge assertion described in §3.3. Only `cf-connecting-ip` is accepted; `x-forwarded-for` is refused at startup (`SECURITY.md` §3.6a) |
 | `CONTENT_RATE_LIMIT` | no | no | 3 · shipped | Requests per window per IP on `/api/content`. Default `300` |
 | `CONTENT_RATE_WINDOW_SECONDS` | no | no | 3 · shipped | Default `60` |
 | `ADMIN_SESSION_IDLE_SECONDS` | no | no | 4 · shipped | Idle timeout, also the cookie `Max-Age`. Default `43200` (12 h) |
@@ -275,6 +284,8 @@ variable set on the platform is harmless; a shipped one left unset is not.
 | `GITHUB_TOKEN` | yes | no | 8 · shipped | Raises the API limit |
 | `CONTACT_RATE_LIMIT` | no | no | 8 · shipped | Contact requests per window per IP. Default `5` |
 | `CONTACT_RATE_WINDOW_SECONDS` | no | no | 8 · shipped | Default `60` |
+| `CONTACT_REQUIRE_SIGNED_EDGE_IDENTITY` | no | no | 12 · shipped | `true` in production; rejects direct-origin contact requests without valid Vercel assertion |
+| `CONTACT_EDGE_SIGNING_KEYS` | yes | yes | 12 · shipped | Backend JSON map of key IDs to dedicated HMAC secrets (minimum 32 UTF-8 bytes); Render blueprint declares this secret |
 | `AWS_ACCESS_KEY_ID` | yes | yes | Neon · shipped | Object storage credential for `POST /api/admin/uploads` |
 | `AWS_SECRET_ACCESS_KEY` | yes | yes | Neon · shipped | Object storage secret |
 | `AWS_ENDPOINT_URL_S3` | no | yes | Neon · shipped | `neon deploy` endpoint; **branch-scoped**, so it changes with the branch |
@@ -373,12 +384,118 @@ secret; the service trusts it only when the signature verifies. See `SECURITY.md
 | `AI_SERVICE_KEY` | Unchanged |
 | `CONTENT_API_URL` | **Required (build-time, not a secret).** Set to `https://portfolio-api-j7xc.onrender.com/api/content` on the Vercel project. The build fetches it and fails closed if the endpoint is unavailable; the variable is never read by the frontend runtime or shipped to the browser, so it is neither a runtime variable nor a secret. See §1.4 and §6.2 step 8. |
 | `CONTENT_API_TIMEOUT`, `CONTENT_API_ATTEMPTS` | Optional build-time tuning (not secrets). Defaults `10` s per attempt and `4` attempts. `src/lib/content.js` retries a transient timeout/network/5xx so a Render free-tier cold start (measured ~33 s) does not fail the build; a deterministic 4xx or invalid/contract-breaking payload still fails closed on the first response. |
+| `CONTACT_EDGE_KEY_ID` | Required server-side for Production contact; must match a key in the production backend `CONTACT_EDGE_SIGNING_KEYS` |
+| `CONTACT_EDGE_SIGNING_SECRET` | Required dedicated Production contact HMAC secret (at least 32 UTF-8 bytes); never reuse `BACKEND_API_KEY` |
+| `CONTACT_PREVIEW_EDGE_KEY_ID` | Required in Vercel Preview only; must match a key in the staging backend `CONTACT_EDGE_SIGNING_KEYS` |
+| `CONTACT_PREVIEW_EDGE_SIGNING_SECRET` | Required dedicated Preview contact HMAC secret (at least 32 UTF-8 bytes); Preview never falls back to the Production variables |
+| `CONTACT_PREVIEW_API_ORIGIN` | Required in Vercel Preview only; HTTPS origin of the isolated staging API, never a known production frontend/API/AI host |
 | `VITE_*` | **Must remain unset in production.** See `SECURITY.md` §3.1 |
 
-No Vercel variable holds a secret: the frontend runtime requires none, and
-`CONTENT_API_URL` is a non-secret build input (the public backend content URL).
-`BACKEND_API_KEY` stays server-side (edge middleware / Vercel project settings)
-and is never a client variable.
+No `VITE_*` variable may hold a secret. The frontend runtime requires none,
+and `CONTENT_API_URL` is a non-secret build input (the public backend content
+URL). `BACKEND_API_KEY`, `CONTACT_EDGE_SIGNING_SECRET`, and
+`CONTACT_PREVIEW_EDGE_SIGNING_SECRET` stay server-side
+(edge middleware / Vercel project settings) and are never client variables.
+
+The frontend build and comparison scripts (`src/lib/content.js`,
+`scripts/compare-content.mjs`) require the exact `/api/content` endpoint. Missing
+or empty values use `http://127.0.0.1:8001/api/content`; bare origins, wrong paths,
+query strings, fragments, embedded credentials, and whitespace fail closed.
+The bootstrap client derives `https://<backend>/api/admin/bootstrap` from that
+validated endpoint, or accepts an explicit `BOOTSTRAP_URL` that must be the exact
+`/api/admin/bootstrap` endpoint. It requires HTTPS for non-loopback hosts, permits
+HTTP only for explicit loopback hosts, never accepts embedded credentials/query/
+fragment, and never logs a raw URL.
+
+### Contact edge identity rollout and rotation
+
+Configure a dedicated random contact secret (at least 32 UTF-8 bytes) and the
+same key ID/secret pair on Vercel and Render. In Render, set
+`CONTACT_EDGE_SIGNING_KEYS` to a JSON object such as
+`{"contact-v1":"<secret>"}` and set `CONTACT_REQUIRE_SIGNED_EDGE_IDENTITY=true`.
+In Vercel, set `CONTACT_EDGE_KEY_ID=contact-v1` and
+`CONTACT_EDGE_SIGNING_SECRET` to the matching secret. Never put either secret
+in a `VITE_*` variable. For Preview, use the separate
+`CONTACT_PREVIEW_EDGE_KEY_ID` and `CONTACT_PREVIEW_EDGE_SIGNING_SECRET` with the
+staging backend map. The checked-in `render.yaml` enables strict mode and
+declares the secret, but does not configure actual dashboard values.
+
+The root `middleware.js` is Vercel Routing Middleware; no runtime override is
+configured, so it uses the default Edge runtime. Vercel documents Web Crypto as
+available there. The `ipAddress(request)` accessor reads `x-real-ip`
+(`@vercel/functions` `IP_HEADER_NAME`); Vercel documents this as the public
+client IP calculated by its proxy ([IP accessor](https://vercel.com/docs/functions/functions-api-reference/vercel-functions-package),
+[request headers](https://vercel.com/docs/headers/request-headers),
+[middleware runtime/API](https://vercel.com/docs/routing-middleware/api)).
+This deployment assumes requests arrive directly through Vercel rather than an
+additional unverified proxy. If ingress topology changes, verify the accessor's
+IP provenance and spoof resistance before relying on it for rate limits.
+
+For Preview, configure `CONTACT_PREVIEW_API_ORIGIN` only in the Vercel Preview
+environment and point it at a dedicated non-production backend. The middleware
+rejects missing, invalid, ambiguous, loopback/private, IP-literal, and known
+production frontend/API/AI origins instead of falling through to the production
+rewrite. Configure the dedicated Preview `CONTACT_PREVIEW_EDGE_KEY_ID` and
+`CONTACT_PREVIEW_EDGE_SIGNING_SECRET`, with only that key in the staging
+backend's `CONTACT_EDGE_SIGNING_KEYS`. Preview never falls back to the production
+`CONTACT_EDGE_KEY_ID` / `CONTACT_EDGE_SIGNING_SECRET`. Verify cryptographic
+independence through Vercel environment scoping and the staging backend key map,
+not by comparing secret values. Never reuse `BACKEND_API_KEY` as a contact
+signing secret. Do not reuse production signing keys, database credentials,
+Resend credentials, storage credentials, or admin tokens. Use
+`ENVIRONMENT=staging` and `CONTACT_REQUIRE_SIGNED_EDGE_IDENTITY=true` on the
+staging backend.
+
+Preview builds are also isolated from production content. When
+`VERCEL_ENV=preview`, `CONTENT_API_URL` is required and must be an explicit
+non-production `/api/content` endpoint; known production frontend/API/AI hosts
+fail the build closed. Production build behavior is unchanged. The canonical SEO
+origin stays the production origin so Preview URLs are not advertised as
+canonical; Vercel's Preview `noindex` behavior remains the indexing control.
+The known production host set is centralized in `src/lib/productionOrigins.js`;
+add any new production custom alias there as well.
+
+Vercel Preview is also cut off from the production service rewrites. The root
+`middleware.js` blocks `/api/chat*`, `/api/admin*`, `/api/resume*`,
+`/api/github*`, `/health`, and `/ready` with a generic `404` before the static
+rewrite can run. Missing or unknown `VERCEL_ENV` values fail closed the same
+way; only the literal `production` environment retains those rewrites.
+`/api/contact` remains the only Preview traffic allowed through, and only to
+`CONTACT_PREVIEW_API_ORIGIN`. Keep `VITE_BACKEND_URL` and `VITE_API_URL` unset
+in Preview: either can make the browser call an origin directly and bypass
+same-origin middleware.
+
+Nonce replay tracking and contact rate limiting are process-local. The
+production `render.yaml` start command does not pin worker count, and this
+change intentionally does not alter production worker topology. For an
+isolated staging Render service, explicitly set `WEB_CONCURRENCY=1` (Uvicorn
+honors this when `--workers` is not supplied) and verify the active process
+count in the service configuration before testing. The repository does not
+define a separate staging Render service, so it cannot guarantee that setting.
+
+Before production rollout, use a Vercel Preview and non-production backend to
+verify that middleware executes for the contact rewrite, the accessor still
+returns the Vercel-derived client IP when a caller supplies a spoofed
+`x-real-ip`, middleware overwrites the assertion headers, every
+`x-contact-edge-*` header reaches the backend unchanged, and the
+backend accepts a valid request while rejecting missing, invalid, expired, and
+replayed assertions. Also verify a direct-origin request is rejected. Do not
+send a real contact submission; use an isolated test backend/provider mock.
+
+Rotation: first add a new key ID/secret to the backend JSON map while retaining
+the current key; deploy the backend and verify it recognizes both. Then switch
+Vercel to the new ID/secret and verify Preview traffic. After the 60-second
+assertion window and deployment verification, remove the old key from the
+backend map. The nonce replay cache is process-local and not shared across
+workers; an assertion replayed to another worker is not globally detected, but
+still identifies the same signed IP.
+
+Rollback to middleware/backend versions that do not implement this contract
+will break contact requests in strict mode. Disabling strict mode restores
+transition-mode compatibility but admits direct-origin calls and buckets by
+socket peer instead of client IP; treat that as a deliberate security-policy
+exception, not a routine rollback. The safer immediate failure mode is to keep
+strict mode enabled and repair the key/header configuration.
 
 ## 3.4 Secret rotation procedure
 
@@ -402,11 +519,12 @@ rejects the request (`401`) or hides the route (`404`).
 |---|---|---|---|
 | Chat `/api/chat/*` (`X-API-Key`) | Vercel `BACKEND_API_KEY` | AI service `AI_SERVICE_KEY` | `ai_service` on `/chat*` |
 | Publish → AI re-ingest (`X-Admin-Token`) | backend `AI_SERVICE_ADMIN_TOKEN` | AI service `ADMIN_TOKEN` | `ai_service` on `POST /admin/reingest` |
-| Edge client-IP signature (HMAC-SHA-256) | Vercel `BACKEND_API_KEY` (signing key) | AI service `CLIENT_IP_SIGNING_SECRET` | `ai_service` trusts `x-vercel-client-ip` only when the signature matches |
+| Chat edge client-IP signature (HMAC-SHA-256) | Vercel `BACKEND_API_KEY` (signing key) | AI service `CLIENT_IP_SIGNING_SECRET` | `ai_service` trusts `x-vercel-client-ip` only when the signature matches |
 
 `CLIENT_IP_SIGNING_SECRET` defaults to `AI_SERVICE_KEY` when unset, so with the
 defaults the first and third rows share one value. Rotate each pair in both
-platforms together (§3.4).
+platforms together (§3.4). Contact signing uses a separate key pair and
+procedure (§3.3).
 
 ---
 
@@ -533,8 +651,8 @@ content API.
 | 2 | Deploy backend service | Set `ADMIN_BOOTSTRAP_TOKEN` (≥32 chars, one-time) plus the other `sync: false` secrets, then create/sync the Blueprint. The build runs `alembic upgrade head` against `DATABASE_URL` | Build log shows `alembic upgrade head` succeeding; the service starts | none |
 | 3 | Verify backend liveness | `GET https://portfolio-api-j7xc.onrender.com/health` | **`200`** — process alive, no dependency check (allow ~1 min on the first cold start) | none |
 | 4 | Verify readiness endpoint | `GET https://portfolio-api-j7xc.onrender.com/ready` | **`200`** — database reachable **and** migrations applied. `503` means stop. | none |
-| 5 | Bootstrap admin + content | On a machine with Node: `ADMIN_EMAIL=… ADMIN_PASSWORD=… ADMIN_BOOTSTRAP_TOKEN=… CONTENT_API_URL=https://portfolio-api-j7xc.onrender.com npm run admin:bootstrap` (§6.6) | **Exits `0`** and reports the summary (5 projects, 16 skills, …); a repeat run exits `0` with "already bootstrapped (409)" | none |
-| 6 | Verify seed/content parity | Read-only, from a machine with Node: `CONTENT_API_URL=https://portfolio-api-j7xc.onrender.com npm run seed:verify` | **Exits 0.** Field-by-field diff of the live API payload against the extracted snapshot. Any difference fails. | none |
+| 5 | Bootstrap admin + content | On a machine with Node: `ADMIN_EMAIL=… ADMIN_PASSWORD=… ADMIN_BOOTSTRAP_TOKEN=… CONTENT_API_URL=https://portfolio-api-j7xc.onrender.com/api/content npm run admin:bootstrap` (§6.6) | **Exits `0`** and reports the summary (5 projects, 16 skills, …); a repeat run exits `0` with "already bootstrapped (409)" | none |
+| 6 | Verify seed/content parity | Read-only, from a machine with Node: `CONTENT_API_URL=https://portfolio-api-j7xc.onrender.com/api/content npm run seed:verify` | **Exits 0.** Field-by-field diff of the live API payload against the extracted snapshot. Any difference fails. | none |
 | 7 | Disable bootstrap | Remove `ADMIN_BOOTSTRAP_TOKEN` from the `portfolio-api` service and redeploy (§6.6) | `POST /api/admin/bootstrap` now returns **`404`**; `/health` and `/ready` still `200` | none |
 | 8 | Configure frontend environment variables | Set `CONTENT_API_URL` on the Vercel project (**build-time**). Confirm no `VITE_*` secret is set. | Variable present in the Vercel environment; build log shows the URL resolved | none |
 | 9 | Run frontend production build | `npm run build` | **Exits 0.** The build calls `GET /api/content` and **fails** if the API is unreachable or returns zero projects | none |
@@ -564,18 +682,21 @@ sequence.
 
 ### Seed verification (step 6) is read-only
 
-`scripts/compare-content.mjs` calls `GET ${CONTENT_API_URL}/api/content` and diffs
-the response field-by-field against the snapshot, so it requires a **running
-backend** and a machine with **Node** — it is not run from a Render Shell. From a
-local machine, with the snapshot already generated:
+`scripts/compare-content.mjs` calls `GET $CONTENT_API_URL` and diffs the response
+field-by-field against the snapshot, so it requires a **running backend** and a
+machine with **Node** — it is not run from a Render Shell. `CONTENT_API_URL` must
+be the exact content endpoint, not the backend origin. From a local machine, with
+the snapshot already generated:
 
 ```bash
-CONTENT_API_URL=https://portfolio-api-j7xc.onrender.com npm run seed:verify
+CONTENT_API_URL=https://portfolio-api-j7xc.onrender.com/api/content npm run seed:verify
 ```
 
 This is a `GET` only: it holds no database credentials and writes nothing. A
-missing `CONTENT_API_URL` defaults to `http://127.0.0.1:8001` (the local backend),
-which is why the variable must be set explicitly against the deployed service.
+missing `CONTENT_API_URL` defaults to `http://127.0.0.1:8001/api/content` (the
+local backend), which is why the variable must be set explicitly against the
+deployed service. Bare origins, wrong paths, query strings, fragments, credentials,
+and whitespace fail closed.
 
 ## 6.3 Hard ordering constraints
 
@@ -730,8 +851,9 @@ default** and enabled only while `ADMIN_BOOTSTRAP_TOKEN` is set on the service.
    ADMIN_EMAIL=owner@example.com \
    ADMIN_PASSWORD='<12+ char secret>' \
    ADMIN_BOOTSTRAP_TOKEN='<the same ≥32-char token>' \
-   CONTENT_API_URL=https://portfolio-api-j7xc.onrender.com \
-   npm run admin:bootstrap
+    CONTENT_API_URL=https://portfolio-api-j7xc.onrender.com/api/content \
+    npm run admin:bootstrap
+
    ```
 
    Success prints `[bootstrap] OK — administrator … created; seeded 5 projects …`
@@ -741,7 +863,8 @@ default** and enabled only while `ADMIN_BOOTSTRAP_TOKEN` is set on the service.
 5. **Verify parity** (read-only, step 6):
 
    ```bash
-   CONTENT_API_URL=https://portfolio-api-j7xc.onrender.com npm run seed:verify
+    CONTENT_API_URL=https://portfolio-api-j7xc.onrender.com/api/content npm run seed:verify
+
    ```
 
 6. **Disable bootstrap.** Remove `ADMIN_BOOTSTRAP_TOKEN` from the Render service
@@ -937,7 +1060,7 @@ them before then.
 **Migration deploys (target)**
 
 - [ ] `seed:verify` reports zero differences
-- [ ] 5 published projects, 4 skill categories, 16 skills, 3 certifications, 3 social links, 4 blog posts
+- [ ] 5 published projects, 4 skill categories, 16 skills, 3 certifications, 3 social links (Blog is not a public section)
 - [ ] `image_width`/`image_height` match the real WebP headers
 - [ ] Every project has non-empty `seoTitle` and `seoDescription`
 - [ ] Rollback path for the current step is written down and understood

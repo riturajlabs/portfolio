@@ -34,23 +34,32 @@ send a message — in under a minute, on any device, without logging in.
 
 ## 2.1 Page structure
 
-One route, seven in-page sections.
+One route, seven in-page sections. The primary navbar exposes five anchors;
+GitHub and Certifications remain section ids reached through direct links, not
+primary nav entries.
 
 | # | Section | `id` | Source | Purpose |
 |---|---|---|---|---|
-| 1 | Hero | `home` | `Hero.jsx` | Name, title, availability, resume CTA, socials, hero stats |
+| 1 | Hero | `home` | `Hero.jsx` | Name, title, availability, resume CTA, socials, CMS hero stats |
 | 2 | About | `about` | `About.jsx` | Section description, "My Journey" heading + 2 paragraphs, 4 info cards. **Education is prose in card 1, not an entity.** |
 | 3 | Skills | `skills` | `Skills.jsx` | 4 categories / 16 skills with icons |
-| 4 | Projects | `projects` | `Projects.jsx` | Grid of project cards → `/projects/<slug>/` |
+| 4 | Projects | `projects` | `Projects.jsx` | Grid of direct case-study links → `/projects/<slug>/` |
 | 5 | GitHub | `github` | `GithubStats.jsx` | Live profile stats + top repos |
 | 6 | Certifications | `certifications` | `Certifications.jsx` | 3 certifications |
-| 7 | Blog | `blog` | `Blog.jsx` | 4 "Coming Soon" placeholders |
-| — | Contact | `contact` | `Contact.jsx` | Form → Resend email. `X-API-Key` is injected by the edge but **never verified** by the service (`SECURITY.md` §2.5) |
-| — | Footer | — | `Footer.jsx` | Social links, resume link |
+| 7 | Contact | `contact` | `Contact.jsx` | Form → Resend email. Public backend endpoint; no edge/API-key gate (`SECURITY.md` §2.5) |
+| — | Footer | — | `Footer.jsx` | Section links and social links |
 | — | Chat | — | `ChatAssistant.jsx` | Floating AI assistant |
 
-**Section ids are verified present.** Navbar anchors resolve to `home`, `about`,
-`skills`, `projects`, `github`, `certifications`, `blog`, `contact`.
+**Section ids are verified present.** The five navbar anchors resolve to
+`home`, `about`, `skills`, `projects` and `contact`; the page also contains
+`github` and `certifications` section ids. There is no blog section.
+
+**Product decisions (verified in Phase 0.6).** `ProjectCard` has no modal: its
+image and primary CTA link directly to the case-study page, so FE-12's modal
+focus-trap requirement is obsolete for cards. Focus traps remain mandatory for
+actual dialogs (chat, mobile navigation and admin dialogs). Blog is removed from
+the navbar, footer and home page; the static placeholder data is not rendered
+and no blog route or entity is in scope.
 
 ## 2.2 Indexable URLs
 
@@ -109,13 +118,11 @@ Documented, not fixed. No UI work is authorised in this phase.
 
 | # | Defect | Impact | Priority |
 |---|---|---|---|
-| 1 | `Blog.jsx` reads `blog.date`, but `blogs.js` has no `date` | Undefined rendered | Low |
-| 2 | `Hero.jsx` passes `showLabels`; `SocialLinks` expects `showLabel` | Prop ignored | Low |
-| 3 | `ScrollToTop` is a no-op | Deep-linking to `#projects` does not scroll to top first | Low |
-| 4 | `ai_service/config/settings.py:84` declares `ADMIN_TOKEN` for a non-existent `/admin/cache/*` route | Misleading; invites a shared-secret admin pattern | Medium (documentation) |
-| 5 | `src/utils/githubUtils.js` is unused | Dead code | Low |
-| 6 | `knowledge_base.json` has 4 of 5 projects | **Assistant gives wrong answers** | **High** |
-| 7 | Content changes need a developer and a deploy | The core problem | **High** |
+| 1 | `ScrollToTop` is a no-op | Deep-linking to `#projects` does not scroll to top first | Low |
+| 2 | `ai_service/config/settings.py:84` declares `ADMIN_TOKEN` for a non-existent `/admin/cache/*` route | Misleading; invites a shared-secret admin pattern | Medium (documentation) |
+| 3 | `src/utils/githubUtils.js` is unused | Dead code | Low |
+| 4 | `knowledge_base.json` has 4 of 5 projects | **Assistant gives wrong answers** | **High** |
+| 5 | Content changes need a developer and a deploy | The core problem | **High** |
 
 ---
 
@@ -149,7 +156,7 @@ data, not design.
 | **N5** | Zero changes to `src/data/**` through Phase 7 | `git diff -- src/data` empty |
 | **N6** | Public bundle grows < 15 KB gzipped | Bundle budget |
 | **N7** | Lighthouse SEO score stays 100 | Lighthouse |
-| **N8** | `/api/chat`, `/api/github`, `/api/contact` keep their paths, schemas and status codes | Contract tests |
+| **N8** | `/api/chat`, `/api/github`, `/api/contact` keep their paths, required response fields and status codes; additive allow-listed fields are compatible | Contract tests |
 | **N9** | Project image dimensions remain verified against the real WebP headers | Build assertion |
 | **N10** | No secret exists in the public bundle | Bundle inspection + CI |
 
@@ -248,7 +255,7 @@ Land on / from a search or a shared link
 |---|---|
 | Understand fit in 10 seconds | Hero + skills |
 | Judge quality of work | Project pages with highlights |
-| Get a CV | Resume PDF in hero and footer |
+| Get a CV | Resume PDF in hero and navbar |
 | Ask a question | Contact form → email |
 | Search-discover the work | 6 indexable URLs, sitemap, JSON-LD, `llms.txt` |
 
@@ -364,8 +371,6 @@ The following are real issues. They are **documented, not authorised**:
 
 | Item | Documented in |
 |---|---|
-| `Blog.jsx` `date` defect | §2.6 |
-| `Hero.jsx` / `SocialLinks` prop mismatch | §2.6 |
 | `ScrollToTop` no-op | §2.6 |
 | Unused `githubUtils.js` | §2.6 |
 | `ADMIN_TOKEN` dead setting | §2.6 (documentation only) |

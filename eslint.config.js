@@ -14,7 +14,10 @@ export default defineConfig([
       reactRefresh.configs.vite,
     ],
     languageOptions: {
-      globals: globals.browser,
+      globals: {
+        ...globals.browser,
+        __VERCEL_ENV__: 'readonly',
+      },
       parserOptions: { ecmaFeatures: { jsx: true } },
     },
     // Context objects are private by convention, so the only shared exports in
@@ -50,7 +53,7 @@ export default defineConfig([
   // Node/edge-runtime files (Vercel middleware + Vite config) use
   // `process.env` which isn't a browser global.
   {
-    files: ['middleware.js', 'vite.config.js', 'src/lib/content.js', 'playwright.config.js'],
+    files: ['middleware.js', 'vite.config.js', 'vite.prerender.config.js', 'src/lib/content.js', 'src/lib/contentApiUrl.js', 'playwright.config.js'],
     languageOptions: {
       globals: { process: 'readonly' },
     },

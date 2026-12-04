@@ -134,7 +134,7 @@ returns one generic detail string — a probe response is not an error channel.
 ## Tests
 
 ```bash
-TEST_DATABASE_URL="postgresql://user@localhost:5432/portfolio_test" python -m pytest -q
+TEST_DATABASE_URL="postgresql://user@127.0.0.1:5432/portfolio_test" python -m pytest -q
 python -m ruff check .
 ```
 
