@@ -18,12 +18,12 @@ does not change.
 from __future__ import annotations
 
 import logging
-import re
 
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
+from app.logging import log_event
 from app.models import ContactMessage
 
 logger = logging.getLogger("app.contact")
@@ -40,36 +40,6 @@ _HEADER_UNSAFE = str.maketrans({"\r": " ", "\n": " ", "\x00": " "})
 def _single_line(value: str) -> str:
     """Collapse CR/LF/NUL to spaces so a value cannot inject a header line."""
     return value.translate(_HEADER_UNSAFE)
-
-
-# Resend error bodies quote the account's own address (e.g. "You can only send
-# testing emails to your own email address (someone@example.com)"). That is
-# personal contact data and must never reach the logs, so every address in a
-# provider message is masked before it is recorded.
-_EMAIL_IN_TEXT = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
-
-
-def _provider_error_summary(response: httpx.Response) -> str:
-    """A small, PII-free summary of a Resend error response.
-
-    Only the structured fields Resend documents (`name`, `statusCode`) and a
-    length-capped, email-masked `message` are kept. An unparseable body is
-    reported by shape, never dumped: it could be HTML or echo request contents.
-    """
-    try:
-        body = response.json()
-    except ValueError:
-        return "unparseable error body"
-
-    if not isinstance(body, dict):
-        return "unparseable error body"
-
-    name = str(body.get("name", "error"))[:60]
-    status_code = body.get("statusCode", response.status_code)
-    message = _EMAIL_IN_TEXT.sub("<email>", str(body.get("message", "")))[:200]
-    if message:
-        return f"name={name} status={status_code} message={message}"
-    return f"name={name} status={status_code}"
 
 
 def derive_subject(name: str) -> str:
@@ -172,10 +142,14 @@ async def send_via_resend(
         )
 
     if response.status_code >= 400:
-        logger.error(
-            "Resend API error %s: %s",
-            response.status_code,
-            _provider_error_summary(response),
+        log_event(
+            logger,
+            logging.ERROR,
+            "contact_provider_response_failed",
+            error="HTTPStatusError",
+            provider="resend",
+            operation="send",
+            status_code=response.status_code,
         )
         raise httpx.HTTPStatusError(
             f"Resend returned {response.status_code}",
