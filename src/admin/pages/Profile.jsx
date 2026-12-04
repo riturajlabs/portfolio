@@ -9,16 +9,13 @@ import { ApiError, fieldErrorMap, get, put, uploadResume } from "../api/client.j
 import { Field, Form } from "../components/Form.jsx";
 import IconPicker from "../components/IconPicker.jsx";
 import { useToast } from "../components/Toast.jsx";
+import { isExternalUrl, isResumeUrl, normalizeResumeUrl } from "../../lib/urlContract.js";
+import { normalizeUrlValue } from "../lib/validators.js";
 
-// Mirrors the public build's URL rules (`src/lib/content.js`): resume accepts
-// an absolute http(s) URL *or* a root-relative path, while the SEO image must be
-// an absolute http(s) URL (it becomes a meta `og:image`). Client-side mirrors
-// keep a bad value from reaching the API — but never be the only gate.
-const HTTP_URL = /^https?:\/\/\S+$/i;
-
-function isValidResume(value) {
-  if (typeof value !== "string" || value.trim() === "") return false;
-  return HTTP_URL.test(value) || value.startsWith("/");
+function normalizeResumeValue(value) {
+  const trimmed = typeof value === "string" ? value.trim() : "";
+  if (trimmed === "") return "";
+  return normalizeResumeUrl(trimmed) ?? trimmed;
 }
 
 function StringList({ label, values, onChange }) {
@@ -234,11 +231,11 @@ function ProfileForm({ profile, onSave, saving, fieldErrors }) {
       internship_text: orNull(form.internship_text),
       description: orNull(form.description),
       location: orNull(form.location),
-      resume: (form.resume || "").trim(),
+      resume: normalizeResumeValue(form.resume),
       stats: form.stats || [],
       social: {
-        github: (form.social?.github || "").trim(),
-        linkedin: (form.social?.linkedin || "").trim(),
+        github: normalizeUrlValue(form.social?.github || ""),
+        linkedin: normalizeUrlValue(form.social?.linkedin || ""),
         email: (form.social?.email || "").trim(),
       },
       about: {
@@ -259,7 +256,7 @@ function ProfileForm({ profile, onSave, saving, fieldErrors }) {
         description: (form.seo?.description || "").trim(),
         keywords: form.seo?.keywords || [],
         author: (form.seo?.author || "").trim(),
-        image: (form.seo?.image || "").trim(),
+        image: normalizeUrlValue(form.seo?.image || ""),
         imageAlt: (form.seo?.imageAlt || "").trim(),
         twitterCard: (form.seo?.twitterCard || "").trim(),
         twitterSite: orNull(form.seo?.twitterSite),
@@ -296,8 +293,12 @@ function ProfileForm({ profile, onSave, saving, fieldErrors }) {
     if (!body.name.trim()) errors.name = "Name is required.";
     if (!body.title.trim()) errors.title = "Title is required.";
     if (!body.resume.trim()) errors.resume = "Resume path is required.";
-    else if (!isValidResume(body.resume)) errors.resume = "Must be an absolute path (start with /) or an http(s) URL.";
-    if (body.seo?.image && !HTTP_URL.test(body.seo.image)) {
+    else if (!isResumeUrl(body.resume)) errors.resume = "Must be an absolute path (start with /) or an http(s) URL.";
+    for (const key of ["github", "linkedin"]) {
+      const value = body.social[key];
+      if (value && !isExternalUrl(value)) errors[`social.${key}`] = "Must be a full http(s) URL.";
+    }
+    if (body.seo?.image && !isExternalUrl(body.seo.image)) {
       errors["seo.image"] = "Must be an absolute http(s) URL — a relative path fails the site build.";
     }
     setClientErrors(errors);

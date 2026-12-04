@@ -6,6 +6,7 @@ import {
 
 
 import { certificates } from "../../lib/publicContent";
+import { normalizeExternalUrl } from "../../lib/urlContract.js";
 
 import SectionTitle from "../common/SectionTitle";
 
@@ -44,8 +45,12 @@ function Certifications() {
 
                     {
                         certificates.map(
-                            (certificate,index)=>(
+                            (certificate,index)=>{
 
+                            const credentialHref =
+                                normalizeExternalUrl(certificate.credential);
+
+                            return (
 
                             <motion.article
 
@@ -114,27 +119,30 @@ function Certifications() {
 
 
 
-                                <a
+                                {credentialHref && (
+                                    <a
 
-                                    href={certificate.credential}
+                                        href={credentialHref}
 
-                                    target="_blank"
+                                        target="_blank"
 
-                                    rel="noopener noreferrer"
+                                        rel="noopener noreferrer"
 
-                                >
+                                    >
 
-                                    View Credential
+                                        View Credential
 
-                                    <FaExternalLinkAlt />
+                                        <FaExternalLinkAlt />
 
-                                </a>
+                                    </a>
+                                )}
 
 
                             </motion.article>
 
-
-                        ))
+                            );
+                            }
+                        )
                     }
 
 

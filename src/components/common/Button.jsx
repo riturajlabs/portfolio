@@ -1,5 +1,7 @@
 import PropTypes from "prop-types";
 
+import { normalizeGenericHref } from "../../lib/urlContract.js";
+
 
 function Button({
     children,
@@ -15,13 +17,17 @@ function Button({
     ariaLabel,
 }) {
     const classes = `btn btn-${variant} ${className}`.trim();
+    const normalizedHref = normalizeGenericHref(href);
+    const safeRel = target === "_blank"
+        ? [...new Set([...(rel || "").split(/\s+/).filter(Boolean), "noopener", "noreferrer"])].join(" ")
+        : rel;
 
-    if (href) {
+    if (normalizedHref !== null) {
         return (
             <a
-                href={href}
+                href={normalizedHref}
                 target={target}
-                rel={rel}
+                rel={safeRel}
                 download={download}
                 className={classes}
                 aria-label={ariaLabel}

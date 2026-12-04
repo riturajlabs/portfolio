@@ -152,7 +152,7 @@
    MOBILE
 ========================================= */
 /* Full-width-on-mobile is opt-in via `.btn-block`, not blanket-applied
-   to every `.btn`: the global rule crushed inline controls (modal
+   to every `.btn`: the global rule crushed inline controls (dialog
    actions, ghost buttons). Layouts that genuinely want a stacked CTA
-   already scope it themselves, e.g. `.hero-buttons .btn`,
-   `.project-buttons .btn`, `.project-modal-actions .btn`. */
+   already scope it themselves, e.g. `.hero-buttons .btn` and
+   `.project-buttons .btn`. */

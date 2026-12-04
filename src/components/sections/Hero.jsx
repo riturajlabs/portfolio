@@ -1,4 +1,4 @@
-import { motion } from "framer-motion";
+import { motion, useReducedMotion } from "framer-motion";
 import { TypeAnimation } from "react-type-animation";
 import {
     FaArrowRight,
@@ -6,13 +6,57 @@ import {
     FaMapMarkerAlt,
 } from "react-icons/fa";
 
+import { certifications, projects } from "../../generated/content";
 import { profile } from "../../lib/publicContent";
+import { resolvePublicResumeUrl } from "../../lib/resumeUrl.js";
 import Button from "../common/Button";
 import SocialLinks from "../common/SocialLinks";
 
+function validHeroStats(stats) {
+    if (!Array.isArray(stats)) return [];
+
+    return stats
+        .filter(
+            (stat) =>
+                stat &&
+                typeof stat === "object" &&
+                typeof stat.label === "string" &&
+                stat.label.trim() &&
+                typeof stat.value === "string" &&
+                stat.value.trim()
+        )
+        .map((stat) => ({
+            label: stat.label.trim(),
+            value: stat.value.trim(),
+        }));
+}
+
 function Hero() {
-    const resume = typeof profile.resume === "string" ? profile.resume.trim() : "";
-    const resumeUrl = /^(https?:\/\/|\/)[^\s]+$/.test(resume) ? resume : "";
+    const reduceMotion = useReducedMotion();
+    const roles = Array.isArray(profile.roles) ? profile.roles : [];
+    const resumeUrl = resolvePublicResumeUrl(profile.resume);
+    const cmsStats = validHeroStats(profile.stats);
+    const fallbackStats = [
+        {
+            label: "Projects",
+            value: String(
+                Array.isArray(projects)
+                    ? projects.filter((project) => project.indexable !== false).length
+                    : 0
+            ),
+        },
+        {
+            label: "Certifications",
+            value: String(
+                Array.isArray(certifications) ? certifications.length : 0
+            ),
+        },
+    ];
+    const heroStats = cmsStats.length > 0 ? cmsStats : fallbackStats;
+    const portraitAlt =
+        typeof profile.name === "string" && profile.name.trim()
+            ? `Portrait of ${profile.name.trim()}`
+            : "Portfolio owner portrait";
 
     const containerVariants = {
         hidden: { opacity: 0 },
@@ -65,15 +109,19 @@ function Hero() {
                         </h1>
 
                         <h2 className="hero-subtitle">
-                            <TypeAnimation
-                                sequence={profile.roles.flatMap((role) => [
-                                    role,
-                                    2000,
-                                ])}
-                                speed={60}
-                                repeat={Infinity}
-                                cursor
-                            />
+                            {reduceMotion ? (
+                                roles[0] || profile.title
+                            ) : (
+                                <TypeAnimation
+                                    sequence={roles.flatMap((role) => [
+                                        role,
+                                        2000,
+                                    ])}
+                                    speed={60}
+                                    repeat={Infinity}
+                                    cursor
+                                />
+                            )}
                         </h2>
 
                         <div className="hero-location">
@@ -95,9 +143,9 @@ function Hero() {
                             whileInView="visible"
                             viewport={{ once: true }}
                         >
-                            {profile.stats.map((stat) => (
+                            {heroStats.map((stat, index) => (
                                 <motion.div
-                                    key={stat.label}
+                                    key={`${stat.label}-${index}`}
                                     className="hero-stat"
                                     variants={itemVariants}
                                 >
@@ -153,7 +201,7 @@ function Hero() {
                             <div className="hero-image-frame">
                                 <img
                                     src={profile.profileImage}
-                                    alt="Ritu Raj - Full Stack Developer and AI/ML Student"
+                                    alt={portraitAlt}
                                     className="hero-image"
                                     loading="eager"
                                     fetchPriority="high"

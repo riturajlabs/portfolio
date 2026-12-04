@@ -3,7 +3,10 @@ import { describe, expect, it } from "vitest";
 import {
   formatDateTime,
   isRemoteImage,
+  normalizeCaseStudyUrls,
   normalizeFieldPath,
+  normalizeImageValue,
+  normalizeUrlValue,
   SLUG_MAX_LENGTH,
   slugPreview,
   todayDateInputValue,
@@ -48,6 +51,7 @@ describe("validateSlug", () => {
   });
 
   it("caps the length at the backend limit", () => {
+    expect(validateSlug("a".repeat(SLUG_MAX_LENGTH))).toBeNull();
     const tooLong = `p-${"a".repeat(SLUG_MAX_LENGTH)}`;
     expect(validateSlug(tooLong)).toBe(`Slug must be ${SLUG_MAX_LENGTH} characters or fewer.`);
   });
@@ -61,6 +65,16 @@ describe("validateImagePath", () => {
   it("accepts an absolute http(s) object-storage URL", () => {
     expect(validateImagePath("https://example.neon.tech/media/project-images/a1b2.webp")).toBeNull();
     expect(validateImagePath("http://localhost:9000/media/project-images/a1b2.png")).toBeNull();
+    expect(validateImagePath("HTTPS://example.neon.tech/media/a1b2.webp")).toBeNull();
+  });
+
+  it("normalizes image URLs without guessing invalid destinations", () => {
+    expect(normalizeImageValue("HTTPS://EXAMPLE.com/x.webp")).toBe("https://example.com/x.webp");
+    expect(normalizeImageValue("HTTPS://EXAMPLE.com")).toBe("https://example.com/");
+    expect(normalizeImageValue("/images/projects/hello.webp")).toBe(
+      "/images/projects/hello.webp"
+    );
+    expect(normalizeImageValue("javascript:alert(1)")).toBe("javascript:alert(1)");
   });
 
   it("rejects empty, wrong directory, non-webp and non-http values", () => {
@@ -79,6 +93,7 @@ describe("validateImagePath", () => {
 describe("isRemoteImage", () => {
   it("distinguishes a stored URL from an in-repo path", () => {
     expect(isRemoteImage("https://example.neon.tech/media/x.webp")).toBe(true);
+    expect(isRemoteImage("HTTPS://EXAMPLE.com/x.webp")).toBe(true);
     expect(isRemoteImage("/images/projects/hello.webp")).toBe(false);
     expect(isRemoteImage("")).toBe(false);
   });
@@ -103,11 +118,96 @@ describe("validateUrl", () => {
     expect(validateUrl("")).toBeNull();
     expect(validateUrl("https://example.com/a?b=1")).toBeNull();
     expect(validateUrl("http://localhost:8001")).toBeNull();
+    expect(validateUrl("HTTPS://EXAMPLE.com/X")).toBeNull();
   });
 
-  it("rejects protocol-less URLs", () => {
+  it("rejects bare # as an ExternalUrl while leaving GenericHref fragments to GenericHref", () => {
+    expect(validateUrl("#")).toMatch(/bare #/i);
+    expect(validateUrl("#projects")).toMatch(/http/);
+  });
+
+  it("rejects protocol-less, non-http and unsafe URLs", () => {
     expect(validateUrl("example.com")).toMatch(/http/);
     expect(validateUrl("javascript:alert(1)")).toMatch(/http/);
+    expect(validateUrl("https://user:pass@example.com/x")).toMatch(/http/);
+    expect(validateUrl("https://example.com/x y")).toMatch(/http/);
+    expect(validateUrl("https://example.com/x\u0000y")).toMatch(/http/);
+  });
+
+  it("normalizes URLs without guessing invalid destinations", () => {
+    expect(normalizeUrlValue("HTTPS://EXAMPLE.com/X")).toBe("https://example.com/X");
+    expect(normalizeUrlValue("HTTPS://EXAMPLE.COM")).toBe("https://example.com/");
+    expect(normalizeUrlValue("javascript:alert(1)")).toBe("javascript:alert(1)");
+  });
+
+  it("serializes optional empty URL shapes for the admin API", () => {
+    expect(normalizeUrlValue("")).toBe("");
+    expect(normalizeUrlValue("#")).toBe("");
+    expect(normalizeUrlValue("  #  ")).toBe("");
+    expect(normalizeUrlValue(null)).toBeNull();
+    expect(normalizeUrlValue(undefined)).toBeUndefined();
+  });
+});
+
+describe("normalizeCaseStudyUrls", () => {
+  it("canonicalizes only URL-bearing fields and preserves the document shape", () => {
+    const normalized = normalizeCaseStudyUrls({
+      schemaVersion: 1,
+      role: "Solo developer",
+      architecture: { diagram: { src: "HTTPS://CDN.EXAMPLE.com/a.webp", alt: "Diagram" } },
+      outcomes: [
+        {
+          status: "verified",
+          source: "Dashboard export",
+          evidence: { url: "HTTPS://EXAMPLE.COM/metrics", note: "Screenshot" },
+        },
+      ],
+      gallery: [{ src: "HTTPS://CDN.EXAMPLE.com/b.webp", alt: "Gallery" }],
+      links: [{ label: "Demo", url: "HTTPS://EXAMPLE.COM" }],
+    });
+
+    expect(normalized).toMatchObject({
+      schemaVersion: 1,
+      role: "Solo developer",
+      architecture: { diagram: { src: "https://cdn.example.com/a.webp", alt: "Diagram" } },
+      outcomes: [
+        {
+          status: "verified",
+          source: "Dashboard export",
+          evidence: { url: "https://example.com/metrics", note: "Screenshot" },
+        },
+      ],
+      gallery: [{ src: "https://cdn.example.com/b.webp", alt: "Gallery" }],
+      links: [{ label: "Demo", url: "https://example.com/" }],
+    });
+  });
+
+  it("serializes a bare # evidence URL as empty without inventing absent fields", () => {
+    const input = {
+      schemaVersion: 1,
+      role: "Solo developer",
+      outcomes: [
+        {
+          kind: "qualitative",
+          statement: "Launched the pilot.",
+          evidence: { status: "reported", source: "Launch log", url: "#" },
+        },
+      ],
+      links: [{ label: "Writeup", url: "#" }],
+    };
+
+    expect(normalizeCaseStudyUrls(input)).toEqual({
+      schemaVersion: 1,
+      role: "Solo developer",
+      outcomes: [
+        {
+          kind: "qualitative",
+          statement: "Launched the pilot.",
+          evidence: { status: "reported", source: "Launch log", url: "" },
+        },
+      ],
+      links: [{ label: "Writeup", url: "" }],
+    });
   });
 });
 

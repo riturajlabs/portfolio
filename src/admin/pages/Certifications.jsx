@@ -11,7 +11,7 @@ import { Field, Form } from "../components/Form.jsx";
 import DataTable from "../components/DataTable.jsx";
 import ConfirmDialog from "../components/ConfirmDialog.jsx";
 import { useToast } from "../components/Toast.jsx";
-import { validateUrl } from "../lib/validators.js";
+import { normalizeUrlValue, validateUrl } from "../lib/validators.js";
 
 function EmptyForm() {
   return {
@@ -65,19 +65,20 @@ export default function Certifications() {
   }
 
   async function save() {
+    const credentialUrl = normalizeUrlValue(form.credential_url);
     const body = {
       title: form.title.trim(),
       issuer: form.issuer.trim(),
       icon: form.icon.trim() || null,
       issued_on: form.issued_on.trim() || null,
       credential_id: form.credential_id.trim() || null,
-      credential_url: form.credential_url.trim() || null,
+      credential_url: credentialUrl || null,
       display_order: Number(form.display_order) || 0,
     };
     const rawErrors = {};
     if (!body.title) rawErrors.title = "Title is required.";
     if (!body.issuer) rawErrors.issuer = "Issuer is required.";
-    const urlError = validateUrl(body.credential_url);
+    const urlError = validateUrl(credentialUrl);
     if (urlError) rawErrors.credential_url = urlError;
     setErrors(rawErrors);
     if (Object.keys(rawErrors).length > 0) return;
