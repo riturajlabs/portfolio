@@ -20,6 +20,9 @@ import Button from "../common/Button";
 import {
     PROJECTS_LIST_PATH,
     SITE_NAME,
+    isHttpUrl,
+    isSafeProjectImageUrl,
+    isSafeProjectPagePath,
     projectImageDimensions,
     projectPagePath,
     relatedProjects,
@@ -35,17 +38,20 @@ function ProjectPage({ project }) {
     const technologies = project.techStack || [];
     const highlights = project.highlights || [];
 
-    const { width, height } = projectImageDimensions(project);
-
-    const hasLiveDemo =
-        typeof project.live === "string" && project.live !== "#";
-
-    const hasGithub =
-        typeof project.github === "string" && project.github !== "#";
+    const liveHref = isHttpUrl(project.live) ? project.live : null;
+    const githubHref = isHttpUrl(project.github) ? project.github : null;
+    const safeImage = isSafeProjectImageUrl(project.image)
+        ? project.image
+        : null;
+    const { width, height } = safeImage
+        ? projectImageDimensions(project)
+        : { width: undefined, height: undefined };
 
     // Relevance comes from shared technologies / category in the data
     // (see relatedProjects). May legitimately be empty.
-    const related = relatedProjects(project);
+    const related = relatedProjects(project)
+        .map((item) => ({ ...item, href: projectPagePath(item.slug) }))
+        .filter((item) => isSafeProjectPagePath(item.href));
 
     return (
         <div className="project-page">
@@ -113,7 +119,7 @@ function ProjectPage({ project }) {
 
 
                         {/* ============ IMAGE ============ */}
-                        {project.image && (
+                        {safeImage && (
                             <figure className="project-page-figure">
                                 {/* No fetchPriority here on purpose:
                                     React 19 hoists a high-priority
@@ -123,7 +129,7 @@ function ProjectPage({ project }) {
                                     The document template emits a correct
                                     preload in <head> instead. */}
                                 <img
-                                    src={project.image}
+                                    src={safeImage}
                                     alt={project.imageAlt}
                                     width={width}
                                     height={height}
@@ -188,9 +194,9 @@ function ProjectPage({ project }) {
                             className="project-page-actions"
                             aria-label={`${project.title} links`}
                         >
-                            {hasLiveDemo && (
+                            {liveHref && (
                                 <Button
-                                    href={project.live}
+                                    href={liveHref}
                                     target="_blank"
                                     rel="noopener noreferrer"
                                     variant="primary"
@@ -199,9 +205,9 @@ function ProjectPage({ project }) {
                                 </Button>
                             )}
 
-                            {hasGithub && (
+                            {githubHref && (
                                 <Button
-                                    href={project.github}
+                                    href={githubHref}
                                     target="_blank"
                                     rel="noopener noreferrer"
                                     variant="outline"
@@ -210,15 +216,6 @@ function ProjectPage({ project }) {
                                 </Button>
                             )}
                         </nav>
-
-                        {project.requiresAuth && (
-                            <p className="project-auth-notice">
-                                This project action is available to signed-in admins only.{" "}
-                                <a href="/admin/login">Sign in to the admin area</a> to continue.
-                            </p>
-                        )}
-
-
 
                         {/* ============ RELATED ============ */}
                         {/* Internal links only, to pages this build
@@ -238,9 +235,7 @@ function ProjectPage({ project }) {
                                         >
                                             <a
                                                 className="project-page-related-link"
-                                                href={projectPagePath(
-                                                    item.slug
-                                                )}
+                                                href={item.href}
                                             >
                                                 {item.title}
                                             </a>

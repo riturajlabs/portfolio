@@ -26,6 +26,9 @@ import {
   timelineOrderingIsInvalid,
 } from "../lib/caseStudy.js";
 import {
+  normalizeCaseStudyUrls,
+  normalizeImageValue,
+  normalizeUrlValue,
   slugPreview,
   validateImagePath,
   validateImageDimensions,
@@ -440,7 +443,16 @@ export default function ProjectEditor() {
     navigate("/projects");
   }
 
+  function canonicalFormValues() {
+    return {
+      image: normalizeImageValue(form.image),
+      live_url: normalizeUrlValue(form.live_url),
+      github_url: normalizeUrlValue(form.github_url),
+    };
+  }
+
   function validate() {
+    const canonical = canonicalFormValues();
     const errors = {};
     errors.title = form.title.trim() ? null : "Title is required.";
     errors.short_description = form.short_description.trim()
@@ -453,13 +465,15 @@ export default function ProjectEditor() {
     errors.seo_description = form.seo_description.trim()
       ? null
       : "SEO description is required (the build validates it).";
-    errors.live_url = validateUrl(form.live_url);
-    errors.github_url = validateUrl(form.github_url);
+    errors.image = validateImagePath(canonical.image);
+    errors.live_url = validateUrl(canonical.live_url);
+    errors.github_url = validateUrl(canonical.github_url);
     return Object.fromEntries(Object.entries(errors).filter(([, message]) => message));
   }
 
   async function onSubmit() {
     if (savingRef.current || (isEditing && !loaded)) return;
+    const canonical = canonicalFormValues();
     const projectErrors = validate();
     const caseStudyPayload = buildCaseStudyPayload({
       draft: caseStudyDraft,
@@ -479,7 +493,7 @@ export default function ProjectEditor() {
       title: form.title.trim(),
       short_description: form.short_description.trim(),
       long_description: form.long_description.trim() || null,
-      image: form.image.trim(),
+      image: canonical.image,
       image_width: Number(form.image_width),
       image_height: Number(form.image_height),
       image_alt: form.image_alt.trim(),
@@ -489,13 +503,13 @@ export default function ProjectEditor() {
       featured: form.featured,
       indexable: form.indexable,
       display_order: Number(form.display_order) || 0,
-      live_url: form.live_url.trim() || null,
-      github_url: form.github_url.trim() || null,
+      live_url: canonical.live_url || null,
+      github_url: canonical.github_url || null,
       seo_title: form.seo_title.trim(),
       seo_description: form.seo_description.trim(),
     };
     if (caseStudyPayload.include) {
-      body.case_study = caseStudyPayload.value;
+      body.case_study = normalizeCaseStudyUrls(caseStudyPayload.value);
     }
 
     savingRef.current = true;
