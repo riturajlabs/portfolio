@@ -40,6 +40,7 @@ from app.routes import (
     resume,
 )
 from app.routes import content as content_routes
+from app.routes.admin_bootstrap import BootstrapPayloadLimitMiddleware
 
 logger = logging.getLogger("app")
 
@@ -146,6 +147,7 @@ def create_app() -> FastAPI:
     application.include_router(admin_auth.router)
     application.include_router(admin_bootstrap.router)
     application.include_router(admin_content.router)
+    application.add_middleware(BootstrapPayloadLimitMiddleware)
     _register_cors(application, settings)
     _register_admin_cache_headers(application)
     _register_exception_handlers(application)

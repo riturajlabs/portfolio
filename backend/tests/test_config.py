@@ -12,6 +12,7 @@ carries no `sslmode`, so the deployed failure would otherwise be invisible here.
 from __future__ import annotations
 
 import inspect
+import json
 
 import asyncpg
 import pytest
@@ -122,6 +123,10 @@ def test_settings_accepts_a_neon_style_url() -> None:
             "?sslmode=require&channel_binding=require"
         ),
         ENVIRONMENT="production",
+        CONTACT_REQUIRE_SIGNED_EDGE_IDENTITY=True,
+        CONTACT_EDGE_SIGNING_KEYS=json.dumps(
+            {"test-key": "test-only-contact-edge-secret-32-bytes!!"}
+        ),
     )
     assert "sslmode" not in settings.DATABASE_URL
     assert "channel_binding" not in settings.DATABASE_URL

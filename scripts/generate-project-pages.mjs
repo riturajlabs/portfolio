@@ -28,6 +28,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { isSafeProjectSlug, isSafeProjectImageUrl } from "../src/lib/projectPages.js";
+import { normalizeExternalUrl, normalizeImageUrl } from "../src/lib/urlContract.js";
+import {
+    assertEffectiveStaticSeoOrigin,
+    assertStaticSeoUrl,
+} from "../src/lib/staticSeoUrl.js";
+
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(scriptDir, "..");
 
@@ -35,6 +42,16 @@ const distDir = path.join(rootDir, "dist");
 const prerenderDir = path.join(rootDir, ".prerender");
 const manifestPath = path.join(prerenderDir, ".vite", "manifest.json");
 const entryPath = path.join(prerenderDir, "entry.mjs");
+
+const staticSeo = (await import(pathToFileURL(
+    path.join(rootDir, "src", "config", "seo.js")
+))).default;
+
+try {
+    assertStaticSeoUrl(staticSeo.url);
+} catch (error) {
+    fail(error.message);
+}
 
 
 
@@ -184,7 +201,7 @@ for (const file of entry.css) {
     }
 }
 
-// Everything the generator needs comes from the compiled prerender
+// Project data and rendering come from the compiled prerender
 // bundle — never from raw source, so there is exactly one compiled
 // view of the project data.
 const {
@@ -192,7 +209,14 @@ const {
     indexableProjects,
     projects: allProjects,
     PROJECT_IMAGE_DIMENSIONS,
+    SITE_URL: effectiveSiteUrl,
 } = await import(pathToFileURL(entryPath).href);
+
+try {
+    assertEffectiveStaticSeoOrigin(effectiveSiteUrl, staticSeo.url);
+} catch (error) {
+    fail(error.message);
+}
 
 const indexable = indexableProjects();
 
@@ -210,22 +234,39 @@ console.log(
 const generated = [];
 const problems = [];
 
-// A project image is either the committed `/images/projects/<slug>.webp` path or
-// an absolute object-storage URL. Mirrors `IMAGE_URL_PATTERN` in
-// `backend/app/schemas/admin_content.py` and the content snapshot validator: only
-// http(s) counts as remote, so nothing else can slip past the local-file check.
-function isRemoteImage(value) {
-    return typeof value === "string" && /^https?:\/\//i.test(value);
-}
-
 for (const project of indexable) {
+    if (!isSafeProjectSlug(project.slug)) {
+        problems.push(
+            `${project.title}: invalid project slug "${project.slug}" — ` +
+            "expected ^[a-z0-9]+(?:-[a-z0-9]+)*$; no output path was generated."
+        );
+        continue;
+    }
+
+    if (!isSafeProjectImageUrl(project.image)) {
+        problems.push(
+            `${project.title}: unsafe or malformed image "${String(project.image)}"; ` +
+            "no output path was generated."
+        );
+        continue;
+    }
+
+    const normalizedImage = normalizeImageUrl(project.image);
+    if (normalizedImage !== project.image) {
+        problems.push(
+            `${project.title}: image "${project.image}" is not canonical; ` +
+            `expected "${normalizedImage}".`
+        );
+        continue;
+    }
+
     const declared = PROJECT_IMAGE_DIMENSIONS[project.slug];
 
     let actual;
     let imageBytes = null;
     let imageLabel;
 
-    if (isRemoteImage(project.image)) {
+    if (normalizeExternalUrl(project.image)) {
         // Uploaded image: it lives in object storage, so there is no local file
         // to read and the build must not fetch the object. The server measured
         // it at upload time and that size travels in the content snapshot, so the

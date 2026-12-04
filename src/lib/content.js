@@ -32,11 +32,24 @@
 // Nothing here ever knows `DATABASE_URL`, `ADMIN_TOKEN` or an API key.
 // =========================================================
 
-// The endpoint CONTENT_API_URL must point AT (verbatim, including the
-// trailing path). Docs/DEPLOYMENT.md §3.2 documents the production
-// value; this default is the local development backend.
-export const DEFAULT_CONTENT_API_URL =
-    "http://127.0.0.1:8001/api/content";
+import {
+    ContentApiUrlError,
+    DEFAULT_CONTENT_API_URL,
+    resolveContentApiUrl,
+} from "./contentApiUrl.js";
+import {
+    isEmailAddress,
+    isExternalUrl,
+    isImageUrl,
+    isProjectSlug,
+    normalizeExternalUrl,
+    normalizeImageUrl,
+    normalizeResumeUrl,
+} from "./urlContract.js";
+import { isProductionResumeUrl } from "./resumeUrl.js";
+import { isPreviewEnvironment } from "./vercelEnvironment.js";
+
+export { DEFAULT_CONTENT_API_URL };
 
 export const DEFAULT_CONTENT_TIMEOUT_SECONDS = 10;
 
@@ -71,10 +84,18 @@ const TERMINAL_SENTENCE =
  * closed if nothing is listening.
  */
 export function resolveContentUrl(env = process.env) {
-    const value = env?.CONTENT_API_URL;
-    return typeof value === "string" && value.trim() !== ""
-        ? value.trim()
-        : DEFAULT_CONTENT_API_URL;
+    try {
+        return resolveContentApiUrl(env);
+    } catch (error) {
+        if (error instanceof ContentApiUrlError) {
+            throw new ContentBuildError(
+                formatWithTerminal(
+                    `Content API configuration failed: ${error.message}`
+                )
+            );
+        }
+        throw error;
+    }
 }
 
 /**
@@ -420,16 +441,12 @@ const REQUIRED_TOP_KEYS = [
     "meta",
 ];
 
-const httpUrl = /^https?:\/\/\S+$/i;
-const rootPath = /^\//;
-
 const CASE_STUDY_MAX_BYTES = 32 * 1024;
 const CASE_STUDY_STATUSES = new Set(["verified", "reported", "unverified"]);
 const OUTCOME_KINDS = new Set(["quantitative", "qualitative"]);
 const OUTCOME_DIRECTIONS = new Set(["higher", "lower", "neutral"]);
 const LINK_KINDS = new Set(["demo", "source", "writeup", "other"]);
 const caseStudyDate = /^(?:\d{4}|\d{4}-(?:0[1-9]|1[0-2]))$/;
-const flatProjectImage = /^\/images\/projects\/[a-z0-9-]+\.webp$/;
 const CASE_STUDY_WHITESPACE = new Set(
     "\u0009\u000a\u000b\u000c\u000d\u0020\u0085\u00a0\u1680" +
         "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a" +
@@ -440,14 +457,6 @@ const CASE_STUDY_WHITESPACE_CLASS =
     "\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000";
 const caseStudyWhitespace = new RegExp(
     `[${CASE_STUDY_WHITESPACE_CLASS}]`,
-    "u"
-);
-const strictHttpUrl = new RegExp(
-    `^https?://[^${CASE_STUDY_WHITESPACE_CLASS}"'<>]+$`,
-    "u"
-);
-const bareHttpUrl = new RegExp(
-    `^https?://[^${CASE_STUDY_WHITESPACE_CLASS}]+$`,
     "u"
 );
 
@@ -469,17 +478,6 @@ function optionalTrimmedString(value) {
 
 function stringArray(value) {
     return Array.isArray(value) && value.every((v) => typeof v === "string");
-}
-
-function urlOrRootPath(value) {
-    if (typeof value !== "string" || value.trim() === "") return false;
-    return httpUrl.test(value) || rootPath.test(value);
-}
-
-function allHttpUrls(list, { allowEmpty = false } = {}) {
-    if (!Array.isArray(list)) return false;
-    if (list.length === 0 && !allowEmpty) return false;
-    return list.every((url) => typeof url === "string" && httpUrl.test(url));
 }
 
 function trimCaseStudyText(value) {
@@ -593,15 +591,20 @@ function checkStringList(
 }
 
 function checkOptionalHttpUrl(value, whereKey, problems) {
-    if (value === null || value === undefined) return;
+    if (value === null || value === undefined || value === "") {
+        return undefined;
+    }
     if (typeof value !== "string") {
         problems.push(`${whereKey} must be a string or null.`);
-        return;
+        return undefined;
     }
-    if (value === "") return;
-    if (hasCaseStudyWhitespace(value) || !strictHttpUrl.test(value)) {
+
+    const normalized = normalizeExternalUrl(value);
+    if (!normalized) {
         problems.push(`${whereKey} must be an absolute http(s) URL.`);
+        return undefined;
     }
+    return normalized;
 }
 
 /**
@@ -670,8 +673,20 @@ function validateProfile(profile, problems) {
     if (typeof p.availableForInternship !== "boolean") {
         problems.push("profile.availableForInternship must be a boolean.");
     }
-    if (typeof p.resume !== "string" || !urlOrRootPath(p.resume)) {
+    const resume = normalizeResumeUrl(p.resume);
+    const vercelEnv =
+        typeof process !== "undefined" ? process.env?.VERCEL_ENV : "";
+    if (resume === null) {
         problems.push("profile.resume must be an absolute path or absolute URL.");
+    } else if (
+        isPreviewEnvironment(vercelEnv) &&
+        isProductionResumeUrl(resume)
+    ) {
+        problems.push(
+            "profile.resume must not target a known production origin for Vercel Preview builds."
+        );
+    } else {
+        p.resume = resume;
     }
     for (const key of ["greeting", "internshipText", "description", "location"]) {
         if (!optionalTrimmedString(p[key])) {
@@ -684,11 +699,14 @@ function validateProfile(profile, problems) {
         problems.push("profile.social must be an object.");
     } else {
         for (const key of ["github", "linkedin"]) {
-            if (typeof social[key] !== "string" || !httpUrl.test(social[key])) {
+            const normalized = normalizeExternalUrl(social[key]);
+            if (normalized === null) {
                 problems.push(`profile.social.${key} must be an absolute http(s) URL.`);
+            } else {
+                social[key] = normalized;
             }
         }
-        if (typeof social.email !== "string" || !social.email.includes("@")) {
+        if (!isEmailAddress(social.email)) {
             problems.push("profile.social.email must be an email address.");
         }
     }
@@ -789,14 +807,19 @@ function validateProjects(projects, problems) {
             }
             seenSlugs.add(project.slug);
         }
+        if (typeof project.slug === "string" && !isProjectSlug(project.slug)) {
+            problems.push(
+                `${whereKey}.slug must match ^[a-z0-9]+(?:-[a-z0-9]+)*$ and be at most 80 characters.`
+            );
+        }
 
-        if (
-            typeof project.image !== "string" ||
-            !urlOrRootPath(project.image)
-        ) {
+        const imageUrl = normalizeImageUrl(project.image);
+        if (imageUrl === null) {
             problems.push(
                 `${whereKey}.image must be an absolute path or absolute http(s) URL.`
             );
+        } else {
+            project.image = imageUrl;
         }
 
         if (
@@ -851,16 +874,21 @@ function validateProjects(projects, problems) {
 
         for (const key of ["live", "github"]) {
             const value = project[key];
-            const ok =
+            if (
                 value === null ||
                 value === undefined ||
-                value === "" ||
-                value === "#" ||
-                (typeof value === "string" && httpUrl.test(value));
-            if (!ok) {
+                value === ""
+            ) {
+                continue;
+            }
+
+            const normalized = normalizeExternalUrl(value);
+            if (normalized === null) {
                 problems.push(
-                    `${whereKey}.${key} must be null/empty/"#"/absolute http(s) URL.`
+                    `${whereKey}.${key} must be null/empty or an absolute http(s) URL.`
                 );
+            } else {
+                project[key] = normalized;
             }
         }
 
@@ -1032,15 +1060,13 @@ function validateImageAsset(image, whereKey, problems) {
         problems
     );
     if (hasSrc) {
-        const src = trimCaseStudyText(image.src);
-        if (
-            hasCaseStudyWhitespace(image.src) ||
-            (!flatProjectImage.test(src) && !strictHttpUrl.test(src))
-        ) {
+        if (hasCaseStudyWhitespace(image.src) || !isImageUrl(image.src)) {
             problems.push(
                 `${whereKey}.src must be an absolute http(s) URL or ` +
                     "/images/projects/<slug>.webp."
             );
+        } else {
+            image.src = normalizeImageUrl(image.src);
         }
     }
     checkRequiredString(image.alt, `${whereKey}.alt`, problems, {
@@ -1221,12 +1247,19 @@ function validateEvidence(evidence, whereKey, problems) {
             `${whereKey}.source is required when status is ${evidence.status}.`
         );
     }
-    if (source !== null && bareHttpUrl.test(source)) {
+    if (source !== null && isExternalUrl(source)) {
         problems.push(
             `${whereKey}.source must describe the artifact, not just a URL.`
         );
     }
-    checkOptionalHttpUrl(evidence.url, `${whereKey}.url`, problems);
+    const normalizedEvidenceUrl = checkOptionalHttpUrl(
+        evidence.url,
+        `${whereKey}.url`,
+        problems
+    );
+    if (normalizedEvidenceUrl !== undefined) {
+        evidence.url = normalizedEvidenceUrl;
+    }
     checkOptionalString(evidence.note, `${whereKey}.note`, problems, {
         maxLength: 500,
     });
@@ -1355,13 +1388,19 @@ function validateLinks(links, whereKey, problems) {
             problems
         );
         if (hasUrl) {
-            const url = trimCaseStudyText(link.url);
-            if (hasCaseStudyWhitespace(link.url) || !strictHttpUrl.test(url)) {
+            if (hasCaseStudyWhitespace(link.url)) {
                 problems.push(`${itemKey}.url must be an absolute http(s) URL.`);
-            } else if (seenUrls.has(url)) {
-                problems.push(`${itemKey}.url duplicates an earlier link.`);
+            } else {
+                const url = normalizeExternalUrl(link.url);
+                if (url === null) {
+                    problems.push(`${itemKey}.url must be an absolute http(s) URL.`);
+                } else if (seenUrls.has(url)) {
+                    problems.push(`${itemKey}.url duplicates an earlier link.`);
+                } else {
+                    seenUrls.add(url);
+                    link.url = url;
+                }
             }
-            seenUrls.add(url);
         }
         if (!LINK_KINDS.has(link.kind)) {
             problems.push(
@@ -1708,14 +1747,21 @@ function validateCertifications(certifications, problems) {
         for (const key of ["icon", "issued_on", "credential_id", "credential_url"]) {
             if (key === "credential_url") {
                 const value = cert[key];
-                const ok =
+                if (
                     value === null ||
                     value === undefined ||
-                    (typeof value === "string" && httpUrl.test(value));
-                if (!ok) {
-                    problems.push(
-                        `${whereKey}.credential_url must be null or an absolute http(s) URL.`
-                    );
+                    value === ""
+                ) {
+                    continue;
+                } else {
+                    const normalized = normalizeExternalUrl(value);
+                    if (normalized === null) {
+                        problems.push(
+                            `${whereKey}.credential_url must be null or an absolute http(s) URL.`
+                        );
+                    } else {
+                        cert[key] = normalized;
+                    }
                 }
             } else if (!optionalTrimmedString(cert[key])) {
                 problems.push(`${whereKey}.${key} must be a string or null.`);
@@ -1754,16 +1800,26 @@ function validateSeo(seo, problems) {
         }
     }
 
-    if (typeof seo.image !== "string" || !httpUrl.test(seo.image)) {
+    const seoImage = normalizeExternalUrl(seo.image);
+    if (seoImage === null) {
         problems.push(`${whereKey}.image must be an absolute http(s) URL.`);
+    } else {
+        seo.image = seoImage;
     }
 
     if (seo.twitterSite !== null && seo.twitterSite !== undefined && typeof seo.twitterSite !== "string") {
         problems.push(`${whereKey}.twitterSite must be a string or null.`);
     }
 
-    if (!allHttpUrls(seo.sameAs)) {
+    if (!Array.isArray(seo.sameAs) || seo.sameAs.length === 0) {
         problems.push(`${whereKey}.sameAs must be an array of absolute http(s) URLs.`);
+    } else {
+        const normalizedSameAs = seo.sameAs.map(normalizeExternalUrl);
+        if (normalizedSameAs.some((url) => url === null)) {
+            problems.push(`${whereKey}.sameAs must be an array of absolute http(s) URLs.`);
+        } else {
+            seo.sameAs = normalizedSameAs;
+        }
     }
 
     if (!Array.isArray(seo.keywords) || !seo.keywords.every((k) => typeof k === "string")) {
@@ -1798,8 +1854,10 @@ function validateSeo(seo, problems) {
                 problems.push(`${whereKey}.person.${key} must be a string or null.`);
             }
         }
-        if (person.email !== null && person.email !== undefined && typeof person.email !== "string") {
-            problems.push(`${whereKey}.person.email must be a string or null.`);
+        if (person.email !== null && person.email !== undefined) {
+            if (typeof person.email !== "string" || !isEmailAddress(person.email)) {
+                problems.push(`${whereKey}.person.email must be a bare email address or null.`);
+            }
         }
         if (!stringArray(person.knowsAbout)) {
             problems.push(`${whereKey}.person.knowsAbout must be an array of strings.`);

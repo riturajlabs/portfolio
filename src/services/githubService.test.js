@@ -63,6 +63,57 @@ describe("getGithubData", () => {
         expect(cached.error).toContain("offline");
     });
 
+    it("accepts the stable DTO fields consumed by useGithub and GithubStats", async () => {
+        const { getGithubData, getContributionStatus } = await loadService();
+        const pushedAt = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString();
+        const dto = {
+            profile: {
+                login: "riturajlabs",
+                name: "Ritu Raj",
+                avatar_url: "https://x/a.png",
+                html_url: "https://github.com/riturajlabs",
+                bio: "Full-stack developer",
+                public_repos: 12,
+                followers: 34,
+                following: 56,
+            },
+            repositories: [
+                {
+                    id: 1,
+                    name: "portfolio",
+                    html_url: "https://github.com/riturajlabs/portfolio",
+                    description: "The site",
+                    stargazers_count: 3,
+                    forks_count: 2,
+                    language: "JavaScript",
+                    topics: ["react", "fastapi"],
+                    fork: false,
+                    pushed_at: pushedAt,
+                    updated_at: pushedAt,
+                },
+            ],
+            cached: false,
+        };
+        vi.stubGlobal(
+            "fetch",
+            vi.fn().mockResolvedValue({
+                ok: true,
+                json: async () => dto,
+            })
+        );
+
+        const result = await getGithubData();
+
+        expect(result.status).toBe("live");
+        expect(result.profile).toEqual(dto.profile);
+        expect(result.repositories).toEqual(dto.repositories);
+        expect(result.profile.public_repos).toBe(12);
+        expect(result.profile.followers).toBe(34);
+        expect(result.profile.following).toBe(56);
+        expect(result.profile.html_url).toBeTruthy();
+        expect(getContributionStatus(result.repositories)).toBe("Active");
+    });
+
     it("does not treat an invalid payload as live data", async () => {
         const { getGithubData } = await loadService();
         vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) }));
@@ -97,5 +148,59 @@ describe("getGithubData", () => {
         expect(first.status).toBe("unavailable");
         expect(second.status).toBe("live");
         expect(second.profile.login).toBe("late");
+    });
+
+    describe("backend origin isolation", () => {
+        afterEach(() => {
+            vi.unstubAllEnvs();
+            vi.unstubAllGlobals();
+            vi.resetModules();
+        });
+
+        it.each([
+            ["VITE_BACKEND_URL", "https://portfolio-api-j7xc.onrender.com"],
+            ["VITE_API_URL", "https://riturajlabs.vercel.app"],
+        ])(
+            "fails closed without fetching in Preview when %s is production %s",
+            async (envKey, origin) => {
+                vi.stubGlobal("__VERCEL_ENV__", "preview");
+                vi.stubEnv("VITE_BACKEND_URL", "");
+                vi.stubEnv("VITE_API_URL", "");
+                vi.stubEnv(envKey, origin);
+                const fetchMock = vi.fn();
+                vi.stubGlobal("fetch", fetchMock);
+                vi.spyOn(console, "warn").mockImplementation(() => {});
+
+                const { getGithubData } = await loadService();
+                const result = await getGithubData();
+
+                expect(result.status).toBe("unavailable");
+                expect(result.error).toMatch(/non-production/);
+                expect(fetchMock).not.toHaveBeenCalled();
+            }
+        );
+
+        it("fetches from a legitimate staging origin in Preview", async () => {
+            vi.stubGlobal("__VERCEL_ENV__", "preview");
+            vi.stubEnv("VITE_BACKEND_URL", "");
+            vi.stubEnv("VITE_API_URL", "https://staging-api.example");
+            const fetchMock = vi.fn().mockResolvedValue({
+                ok: true,
+                json: async () => ({
+                    profile: { login: "staging", avatar_url: "https://x/a.png", name: "Staging" },
+                    repositories: [],
+                }),
+            });
+            vi.stubGlobal("fetch", fetchMock);
+
+            const { getGithubData } = await loadService();
+            const result = await getGithubData();
+
+            expect(result.status).toBe("live");
+            expect(fetchMock).toHaveBeenCalledWith(
+                "https://staging-api.example/api/github",
+                expect.objectContaining({ method: "GET" })
+            );
+        });
     });
 });

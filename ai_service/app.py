@@ -1,6 +1,7 @@
 import logging
 import os
 from contextlib import asynccontextmanager
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -11,8 +12,6 @@ from core.rate_limit import limiter, rate_limit_exceeded_handler
 from core.startup import is_knowledge_ready, startup_knowledge_loading
 from routes.admin import router as admin_router
 from routes.chat import router
-from routes.contact import router as contact_router
-from routes.github import router as github_router
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -59,16 +58,15 @@ app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded_handler)
 # SECURITY POLICY:
 #   - Default = ONLY the deployed Vercel domain + local dev origins.
 #   - Override via ALLOWED_ORIGINS env var (comma-separated list, no spaces).
-#   - To explicitly allow any origin (NOT recommended in production),
-#     set ALLOWED_ORIGINS="*".
+#   - ALLOWED_ORIGINS="*" is accepted only outside production/staging, where it
+#     is logged loudly; production/staging refuse to start with a wildcard.
 #
 # LEAST-PRIVILEGE (U7 / AI-1). The verified browser→AI-service surface is
 # narrow:
 #   * In production the browser never calls this service cross-origin — chat
 #     goes same-origin to `/api/chat/*` and Vercel's edge middleware rewrites
-#     it to the Render origin. `/contact`, `/github` and `/admin/*` are
-#     server-to-server calls from the backend (`AI_SERVICE_URL`) that send no
-#     `Origin` header, so CORS does not apply to them.
+#     it to the Render origin. `/admin/*` is called server-to-server by the
+#     backend (`AI_SERVICE_URL`) with no `Origin` header, so CORS does not apply.
 #   * The only cross-origin browser flow is local dev
 #     (`VITE_BACKEND_URL=http://localhost:8000` → this service). That flow is
 #     exclusively `POST` to `/chat` and `/chat/stream`, sending
@@ -84,19 +82,46 @@ _DEFAULT_ORIGINS = (
     "http://127.0.0.1:5173"
 )
 
-_allowed_origins_env = os.getenv("ALLOWED_ORIGINS", _DEFAULT_ORIGINS)
 
-if _allowed_origins_env.strip() == "*":
-    # Operator opted into wildcard — log a loud warning so it's visible in logs.
-    logger.warning(
-        "⚠️  CORS is set to '*' (wildcard). This is unsafe for production. "
-        "Set ALLOWED_ORIGINS to your frontend domain(s)."
-    )
-    allow_origins = ["*"]
-else:
-    allow_origins = [
-        o.strip() for o in _allowed_origins_env.split(",") if o.strip()
-    ]
+def resolve_allowed_origins(raw_origins: str, environment: str) -> list[str]:
+    """Resolve a validated CORS allow-list, failing closed on unsafe config."""
+    value = raw_origins.strip()
+    if value == "*":
+        if environment in {"production", "staging"}:
+            raise RuntimeError(
+                "ALLOWED_ORIGINS='*' is refused when ENV is production or staging."
+            )
+        logger.warning(
+            "⚠️  CORS is set to '*' (wildcard). This is unsafe for production. "
+            "Set ALLOWED_ORIGINS to your frontend domain(s)."
+        )
+        return ["*"]
+
+    origins: list[str] = []
+    for item in value.split(","):
+        origin = item.strip()
+        if not origin:
+            continue
+        parsed = urlsplit(origin)
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.netloc
+            or parsed.path
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise RuntimeError(f"Invalid CORS origin: {origin!r}")
+        origins.append(origin)
+
+    if not origins:
+        raise RuntimeError("ALLOWED_ORIGINS must contain at least one origin.")
+    return origins
+
+
+allow_origins = resolve_allowed_origins(
+    os.getenv("ALLOWED_ORIGINS", _DEFAULT_ORIGINS),
+    os.getenv("ENV", "production"),
+)
 
 app.add_middleware(
     CORSMiddleware,
@@ -113,8 +138,6 @@ app.add_middleware(
 )
 
 app.include_router(router)
-app.include_router(github_router)
-app.include_router(contact_router)
 app.include_router(admin_router)
 
 

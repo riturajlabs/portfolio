@@ -35,6 +35,14 @@ from sqlalchemy.ext.asyncio import (
 from app.config import get_settings, normalise_database_url
 from app.models import AdminUser
 from app.security.passwords import hash_password
+from tests.database_safety import (
+    ADMIN_DATABASE_NAME,
+    DatabaseTargetError,
+    resolve_test_database_url,
+    validate_admin_database_url,
+    validate_disposable_database_name,
+    validate_test_database_url,
+)
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 
@@ -70,30 +78,11 @@ UNREACHABLE_DATABASE_URL = normalise_database_url("postgresql://nobody:nothing@1
 
 
 def _test_database_url() -> str:
-    """Resolve the isolated test database URL.
-
-    `TEST_DATABASE_URL` wins. Otherwise the standard libpq environment variables
-    are used, which is how CI passes `postgres:16` service credentials without a
-    password ever appearing in this repository.
-    """
-    explicit = os.environ.get("TEST_DATABASE_URL", "").strip()
-    if explicit:
-        return normalise_database_url(explicit)
-
-    host = os.environ.get("PGHOST", "").strip()
-    user = os.environ.get("PGUSER", "").strip()
-    database = os.environ.get("PGDATABASE", "").strip()
-    if not (host and user and database):
-        pytest.fail(
-            "No test database configured. Set TEST_DATABASE_URL (see "
-            "backend/.env.example) or the PGHOST/PGUSER/PGPASSWORD/PGDATABASE "
-            "environment variables. Tests must run against a real PostgreSQL "
-            "instance; SQLite is not an acceptable substitute."
-        )
-    port = os.environ.get("PGPORT", "5432").strip()
-    password = os.environ.get("PGPASSWORD", "")
-    credentials = f"{user}:{password}" if password else user
-    return normalise_database_url(f"postgresql://{credentials}@{host}:{port}/{database}")
+    """Resolve and validate the disposable test database before application setup."""
+    try:
+        return resolve_test_database_url(os.environ)
+    except DatabaseTargetError as exc:
+        pytest.fail(str(exc), pytrace=False)
 
 
 TEST_DATABASE_URL = _test_database_url()
@@ -121,6 +110,7 @@ def _run_alembic(arguments: list[str], url: str) -> None:
         alembic upgrade head
         alembic current
     """
+    url = validate_test_database_url(url)
     environment = {
         **os.environ,
         "DATABASE_URL": url,
@@ -144,11 +134,16 @@ def _run_alembic(arguments: list[str], url: str) -> None:
 def _with_database(url: str, database: str) -> str:
     """Return `url` pointing at a different database on the same server."""
     parts = urlsplit(url)
-    return urlunsplit(parts._replace(path=f"/{database}"))
+    target_url = urlunsplit(parts._replace(path=f"/{database}"))
+    if database == ADMIN_DATABASE_NAME:
+        return validate_admin_database_url(target_url)
+    return validate_test_database_url(target_url)
 
 
 def _drop_and_create_database(admin_url: str, name: str) -> None:
     """Replace `name` with an empty database on the server behind `admin_url`."""
+    admin_url = validate_admin_database_url(admin_url)
+    validate_disposable_database_name(name)
 
     async def _run() -> None:
         engine = create_async_engine(admin_url, isolation_level="AUTOCOMMIT")
@@ -167,6 +162,7 @@ def _drop_and_create_database(admin_url: str, name: str) -> None:
 
 def _reset_schema(url: str) -> None:
     """Empty the public schema, then build it from the migration."""
+    url = validate_test_database_url(url)
 
     async def _run() -> None:
         engine = create_async_engine(url, isolation_level="AUTOCOMMIT")
@@ -239,6 +235,7 @@ async def engine(migrated_database: None, test_database_url: str) -> AsyncIterat
     schema, constraints and indexes in place, which is what the constraint tests
     need in order to observe the database rejecting a write.
     """
+    test_database_url = validate_test_database_url(test_database_url)
     test_engine = create_async_engine(test_database_url, pool_pre_ping=True)
     try:
         async with test_engine.begin() as connection:

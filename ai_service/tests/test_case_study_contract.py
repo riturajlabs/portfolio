@@ -159,6 +159,17 @@ NON_WHITESPACE_CODEPOINTS = [
     "\u180e",
     "\u200b",
 ]
+URL_ALLOWED_NON_WHITESPACE_CODEPOINTS = [
+    ("\u180e", "%E1%A0%8E"),
+    ("\u200b", "%E2%80%8B"),
+]
+URL_REJECTED_CONTROL_CODEPOINTS = [
+    "\u001c",
+    "\u001d",
+    "\u001e",
+    "\u001f",
+    "\ufeff",
+]
 
 
 def _boundary_case_study(context_length: int) -> dict:
@@ -579,11 +590,14 @@ def test_urls_reject_shared_whitespace_in_every_position(
         )
 
 
-@pytest.mark.parametrize("character", NON_WHITESPACE_CODEPOINTS)
+@pytest.mark.parametrize(
+    ("character", "encoded"), URL_ALLOWED_NON_WHITESPACE_CODEPOINTS
+)
 def test_urls_allow_non_whitespace_codepoints(
-    canonical_payload: dict, character: str
+    canonical_payload: dict, character: str, encoded: str
 ) -> None:
     url = f"https://example.com/a{character}b"
+    expected_url = f"https://example.com/a{encoded}b"
     case_study = _valid_case_study()
     case_study["outcomes"][0]["evidence"]["url"] = url
     case_study["gallery"][0]["src"] = url
@@ -593,9 +607,24 @@ def test_urls_allow_non_whitespace_codepoints(
         _payload_with_case_study(canonical_payload, case_study)
     )
 
-    assert content.projects[0].caseStudy.outcomes[0].evidence.url == url
-    assert content.projects[0].caseStudy.gallery[0].src == url
-    assert content.projects[0].caseStudy.links[0].url == url
+    assert content.projects[0].caseStudy.outcomes[0].evidence.url == expected_url
+    assert content.projects[0].caseStudy.gallery[0].src == expected_url
+    assert content.projects[0].caseStudy.links[0].url == expected_url
+
+
+@pytest.mark.parametrize("character", URL_REJECTED_CONTROL_CODEPOINTS)
+def test_urls_reject_control_codepoints(
+    canonical_payload: dict, character: str
+) -> None:
+    url = f"https://example.com/a{character}b"
+    case_study = _valid_case_study()
+    case_study["outcomes"][0]["evidence"]["url"] = url
+    case_study["gallery"][0]["src"] = url
+    case_study["links"][0]["url"] = url
+
+    assert "contract" in _contract_error(
+        _payload_with_case_study(canonical_payload, case_study)
+    )
 
 
 def test_optional_url_rejects_whitespace_but_normalizes_empty_string(

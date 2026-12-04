@@ -39,6 +39,7 @@ import {
     ContentBuildError,
     ContentValidationError,
 } from "../src/lib/content.js";
+import { assertStaticSeoUrl } from "../src/lib/staticSeoUrl.js";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(scriptDir, "..");
@@ -85,9 +86,16 @@ const staticSeo = (await import(pathToFileURL(
     path.join(rootDir, "src", "config", "seo.js")
 ))).default;
 
+let canonicalSeoUrl;
+try {
+    canonicalSeoUrl = assertStaticSeoUrl(staticSeo.url);
+} catch (error) {
+    fail(error.message);
+}
+
 const seo = {
     ...payload.seo,
-    url: staticSeo.url,
+    url: canonicalSeoUrl,
     verification: staticSeo.verification,
 };
 
