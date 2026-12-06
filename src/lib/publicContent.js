@@ -31,6 +31,8 @@ import { FaEnvelope, FaGithub, FaLinkedin } from "react-icons/fa";
 
 import { resolveIcon } from "../components/icons.jsx";
 
+import { normalizeEmailAddress } from "./urlContract.js";
+
 import {
     certifications as rawCertifications,
     profile as rawProfile,
@@ -59,6 +61,8 @@ export const profile = {
 // =========================================================
 // Same three links, same order, same hrefs as the legacy
 // `src/data/socials.js`: GitHub, LinkedIn, mailto email.
+const emailAddress = normalizeEmailAddress(rawProfile.social.email);
+
 export const socials = [
     {
         name: "GitHub",
@@ -70,11 +74,15 @@ export const socials = [
         url: rawProfile.social.linkedin,
         icon: FaLinkedin,
     },
-    {
-        name: "Email",
-        url: `mailto:${rawProfile.social.email}`,
-        icon: FaEnvelope,
-    },
+    ...(emailAddress
+        ? [
+              {
+                  name: "Email",
+                  url: `mailto:${emailAddress}`,
+                  icon: FaEnvelope,
+              },
+          ]
+        : []),
 ];
 
 export const about = rawAbout;

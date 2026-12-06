@@ -7,16 +7,15 @@
  *     npm run seed:verify
  *     CONTENT_API_URL=... node scripts/compare-content.mjs [snapshot-path]
  *
- * `CONTENT_API_URL` is the same variable `src/lib/content.js` and `ai_service`
- * read: the whole endpoint, `/api/content` included. A bare origin
- * (`https://portfolio-api-j7xc.onrender.com`) is also accepted and normalised, so the
- * value recorded in the deployment runbook works for the build and this check
- * alike.
+ * `CONTENT_API_URL` is the same whole endpoint, `/api/content` included, that
+ * `src/lib/content.js`, the build, and `ai_service` require. A bare origin is
+ * rejected with an actionable configuration error.
  *
  * The comparison is bidirectional and field-by-field: keys present on only one
  * side, type mismatches and value differences are all reported. `meta` is
  * generated per request by the API (`API.md` §5.1.4) and `_migration` is
- * extractor bookkeeping, so both are excluded from comparison.
+ * extractor bookkeeping, so both are excluded from comparison. Its explicit
+ * ownership marker exempts only the CMS-owned `caseStudy: null` placeholder.
  *
  * Exit codes:
  *   0  every entity/field matches
@@ -27,21 +26,22 @@
  * seeded value is tampered with.
  */
 
-const CONTENT_API_URL = process.env.CONTENT_API_URL ?? "http://127.0.0.1:8001";
-// One endpoint definition for both accepted shapes: the full URL with
-// `/api/content` (what `src/lib/content.js` and `ai_service` take) or a bare
-// origin, which is normalised to the same endpoint.
-const CONTENT_ENDPOINT = CONTENT_API_URL.replace(/\/+$/, "").endsWith("/api/content")
-  ? CONTENT_API_URL.replace(/\/+$/, "")
-  : `${CONTENT_API_URL.replace(/\/+$/, "")}/api/content`;
-const SNAPSHOT_PATH = process.argv[2] ?? ".cache/content-snapshot.json";
-const COMPARED_KEYS = ["profile", "about", "projects", "skills", "certifications", "seo"];
-const SKIP_KEYS = new Set(["meta"]);
+import { resolveContentApiUrl } from "../src/lib/contentApiUrl.js";
 
 const fail = (message) => {
   console.error(`[compare] ${message}`);
   process.exit(1);
 };
+
+let CONTENT_ENDPOINT;
+try {
+  CONTENT_ENDPOINT = resolveContentApiUrl(process.env);
+} catch (error) {
+  fail(error.message);
+}
+const SNAPSHOT_PATH = process.argv[2] ?? ".cache/content-snapshot.json";
+const COMPARED_KEYS = ["profile", "about", "projects", "skills", "certifications", "seo"];
+const SKIP_KEYS = new Set(["meta"]);
 
 const unreachable = (message) => {
   console.error(`[compare] ${message}`);
@@ -60,7 +60,18 @@ const record = (entity, field, snapshot, api) => {
   differences.push({ entity, field, snapshot, api });
 };
 
-const walk = (entity, field, snapshotValue, apiValue) => {
+const walk = (entity, field, snapshotValue, apiValue, cmsOwnsCaseStudy) => {
+  // The extractor's marker makes this null a placeholder, not a source value.
+  if (
+    cmsOwnsCaseStudy &&
+    entity === "projects" &&
+    /^projects\[\d+\]\.caseStudy$/.test(field) &&
+    snapshotValue === null &&
+    apiValue !== undefined
+  ) {
+    return;
+  }
+
   if (Array.isArray(snapshotValue) || Array.isArray(apiValue)) {
     if (!Array.isArray(snapshotValue) || !Array.isArray(apiValue)) {
       record(entity, field, snapshotValue, apiValue);
@@ -71,7 +82,7 @@ const walk = (entity, field, snapshotValue, apiValue) => {
       return;
     }
     snapshotValue.forEach((item, index) => {
-      walk(entity, `${field}[${index}]`, item, apiValue[index]);
+      walk(entity, `${field}[${index}]`, item, apiValue[index], cmsOwnsCaseStudy);
     });
     return;
   }
@@ -92,7 +103,7 @@ const walk = (entity, field, snapshotValue, apiValue) => {
       } else if (!inApi) {
         record(entity, child, snapshotValue[key], "(absent)");
       } else {
-        walk(entity, child, snapshotValue[key], apiValue[key]);
+        walk(entity, child, snapshotValue[key], apiValue[key], cmsOwnsCaseStudy);
       }
     }
     return;
@@ -143,11 +154,13 @@ const fetchApi = async () => {
 const main = async () => {
   const snapshot = await readSnapshot();
   const api = await fetchApi();
+  const cmsOwnsCaseStudy =
+    snapshot?._migration?.ownership?.["projects[].caseStudy"] === "cms";
 
   for (const key of COMPARED_KEYS) {
     if (!Object.hasOwn(snapshot, key)) fail(`snapshot is missing "${key}"`);
     if (!Object.hasOwn(api, key)) unreachable(`API payload is missing "${key}" — contract drift?`);
-    walk(key, key, snapshot[key], api[key]);
+    walk(key, key, snapshot[key], api[key], cmsOwnsCaseStudy);
   }
 
   const snapshotExtra = Object.keys(snapshot).filter(

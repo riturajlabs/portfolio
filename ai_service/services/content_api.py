@@ -29,7 +29,7 @@ from __future__ import annotations
 import logging
 import re
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 import httpx
 from pydantic import (
@@ -42,7 +42,13 @@ from pydantic import (
     model_validator,
 )
 
-from config.settings import settings
+from config.settings import settings, validate_content_api_url
+from services.url_contract import (
+    is_email_address,
+    normalize_external_url,
+    normalize_image_url,
+    normalize_resume_url,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -75,14 +81,9 @@ _CASE_STUDY_WHITESPACE_CLASS = (
     "\u205f"
     "\u3000"
 )
-_CASE_STUDY_WHITESPACE_RE = re.compile(f"[{_CASE_STUDY_WHITESPACE_CLASS}]")
 _BARE_URL_RE = re.compile(
     f"^https?://[^{_CASE_STUDY_WHITESPACE_CLASS}]+$"
 )
-_HTTP_URL_RE = re.compile(
-    f"^https?://[^{_CASE_STUDY_WHITESPACE_CLASS}\"'<>]+$"
-)
-_FLAT_IMAGE_PATH_RE = re.compile(r"^/images/projects/[a-z0-9-]+\.webp$")
 _IMAGE_SRC_ERROR = (
     "src must be an absolute http(s) URL or /images/projects/<slug>.webp."
 )
@@ -121,11 +122,10 @@ def _optional_text(max_length: int, min_length: int = 1):
 
 
 def _required_http_url(value: str) -> str:
-    if _CASE_STUDY_WHITESPACE_RE.search(value) or not _HTTP_URL_RE.fullmatch(
-        value
-    ):
+    normalized = normalize_external_url(value)
+    if normalized is None:
         raise ValueError("Must be an absolute http(s) URL.")
-    return value
+    return normalized
 
 
 def _optional_http_url(value: str | None) -> str | None:
@@ -135,17 +135,38 @@ def _optional_http_url(value: str | None) -> str | None:
 
 
 def _image_src(value: str) -> str:
-    if _CASE_STUDY_WHITESPACE_RE.search(value) or not (
-        _FLAT_IMAGE_PATH_RE.fullmatch(value)
-        or _HTTP_URL_RE.fullmatch(value)
-    ):
+    normalized = normalize_image_url(value)
+    if normalized is None:
         raise ValueError(_IMAGE_SRC_ERROR)
+    return normalized
+
+
+def _resume_url(value: str) -> str:
+    normalized = normalize_resume_url(value)
+    if normalized is None:
+        raise ValueError("Must be a resume URL or a safe internal path.")
+    return normalized
+
+
+def _email_address(value: str) -> str:
+    if not is_email_address(value):
+        raise ValueError("Must be a bare email address.")
     return value
+
+
+def _same_as_urls(value: list[str]) -> list[str]:
+    normalized_values = [normalize_external_url(item) for item in value]
+    if any(item is None for item in normalized_values):
+        raise ValueError("sameAs must contain absolute http(s) URLs.")
+    return [item for item in normalized_values if item is not None]
 
 
 _HttpUrl = Annotated[str, AfterValidator(_required_http_url)]
 _OptionalHttpUrl = Annotated[str | None, AfterValidator(_optional_http_url)]
 _ImageSrc = Annotated[str, AfterValidator(_image_src)]
+_ResumeUrl = Annotated[str, AfterValidator(_resume_url)]
+_EmailAddress = Annotated[str, AfterValidator(_email_address)]
+_SameAs = Annotated[list[str], AfterValidator(_same_as_urls)]
 
 
 def _date_endpoint(value: str, *, is_end: bool) -> tuple[int, int]:
@@ -159,6 +180,41 @@ def _date_endpoint(value: str, *, is_end: bool) -> tuple[int, int]:
 # full CHECK set is accepted so a future backend change fails here with a
 # clear reason rather than a silent schema mismatch.
 _PROJECT_STATUSES = frozenset({"published", "hidden"})
+_SAFE_TOP_LEVEL_FIELDS = frozenset(
+    {"profile", "about", "projects", "skills", "certifications", "seo", "meta"}
+)
+_SAFE_METADATA_CHARS = re.compile(r"[^A-Za-z0-9_.-]")
+
+
+def _safe_metadata(value: Any, limit: int = 80) -> str:
+    text = _SAFE_METADATA_CHARS.sub("?", str(value))[:limit]
+    return text or "unknown"
+
+
+def _safe_validation_top_level(error: dict[str, Any]) -> str:
+    location = error.get("loc")
+    if not isinstance(location, (list, tuple)) or not location:
+        return "unknown"
+    top_level = location[0]
+    if not isinstance(top_level, str) or top_level not in _SAFE_TOP_LEVEL_FIELDS:
+        return "unknown"
+    return top_level
+
+
+def _safe_validation_error(exc: ValidationError) -> str:
+    errors = exc.errors()
+    if not errors:
+        return (
+            "content API violates the /api/content contract: "
+            "0 validation error(s), first location=unknown, type=unknown"
+        )
+    first = errors[0]
+    return (
+        "content API violates the /api/content contract: "
+        f"{exc.error_count()} validation error(s), "
+        f"first location={_safe_validation_top_level(first)}, "
+        f"type={_safe_metadata(first.get('type', 'unknown'))}"
+    )
 
 
 class ContentAPIError(Exception):
@@ -182,9 +238,9 @@ class Stat(BaseModel):
 
 class Social(BaseModel):
     model_config = _STRICT
-    github: str
-    linkedin: str
-    email: str
+    github: _HttpUrl
+    linkedin: _HttpUrl
+    email: _EmailAddress
 
 
 class Profile(BaseModel):
@@ -197,7 +253,7 @@ class Profile(BaseModel):
     internshipText: str | None = None
     description: str | None = None
     location: str | None = None
-    resume: str
+    resume: _ResumeUrl
     stats: list[Stat] = Field(default_factory=list)
     social: Social
 
@@ -445,8 +501,8 @@ class Project(BaseModel):
     indexable: bool = True
     status: str
     display_order: int = 0
-    live: str | None = None
-    github: str | None = None
+    live: _OptionalHttpUrl = None
+    github: _OptionalHttpUrl = None
     seoTitle: str
     seoDescription: str
     caseStudy: CaseStudy | None = None
@@ -474,7 +530,7 @@ class Certification(BaseModel):
     icon: str | None = None
     issued_on: str | None = None
     credential_id: str | None = None
-    credential_url: str | None = None
+    credential_url: _OptionalHttpUrl = None
     display_order: int = 0
 
 
@@ -510,7 +566,7 @@ class Seo(BaseModel):
     description: str
     keywords: list[str] = Field(default_factory=list)
     author: str
-    image: str
+    image: _ImageSrc
     imageAlt: str
     twitterCard: str
     twitterSite: str | None = None
@@ -518,7 +574,7 @@ class Seo(BaseModel):
     type: str
     robots: Robots = Field(default_factory=Robots)
     person: Person
-    sameAs: list[str] = Field(default_factory=list)
+    sameAs: _SameAs = Field(default_factory=list)
 
 
 class Meta(BaseModel):
@@ -549,32 +605,39 @@ def fetch_content_raw(client: httpx.Client | None = None) -> dict:
     `client` is injectable for tests (httpx `MockTransport`); when omitted a
     throwaway client is created and closed here.
     """
+    try:
+        content_api_url = validate_content_api_url(settings.CONTENT_API_URL)
+    except ValueError:
+        raise ContentAPIError(
+            "CONTENT_API_URL must be an absolute http(s) URL targeting "
+            "/api/content exactly, with no credentials, query, or fragment."
+        ) from None
+
     made_client = client is None
     if client is None:
         client = httpx.Client(timeout=settings.CONTENT_API_TIMEOUT)
     try:
         try:
-            resp = client.get(settings.CONTENT_API_URL)
-        except httpx.HTTPError as exc:
+            resp = client.get(content_api_url)
+        except (httpx.HTTPError, httpx.InvalidURL) as exc:
             raise ContentAPIError(
-                f"content API unreachable ({settings.CONTENT_API_URL}): {exc}"
-            ) from exc
+                f"content API unreachable ({_safe_metadata(type(exc).__name__)})"
+            ) from None
     finally:
         if made_client:
             client.close()
 
     if resp.status_code != 200:
         raise ContentAPIError(
-            f"content API returned HTTP {resp.status_code} for "
-            f"{settings.CONTENT_API_URL}"
+            f"content API returned HTTP {resp.status_code}"
         )
 
     try:
         return resp.json()
     except ValueError as exc:
         raise ContentAPIError(
-            f"content API returned non-JSON body ({type(exc).__name__})"
-        ) from exc
+            f"content API returned non-JSON body ({_safe_metadata(type(exc).__name__)})"
+        ) from None
 
 
 def _validate_semantic_rules(content: Content) -> None:
@@ -585,7 +648,7 @@ def _validate_semantic_rules(content: Content) -> None:
     )
     if dup_slugs:
         raise ContentAPIError(
-            f"content API has duplicate project slug(s): {dup_slugs}"
+            f"content API has duplicate project slug(s); count={len(dup_slugs)}"
         )
 
     bad_statuses = sorted(
@@ -593,8 +656,8 @@ def _validate_semantic_rules(content: Content) -> None:
     )
     if bad_statuses:
         raise ContentAPIError(
-            f"content API has project status outside the CHECK set "
-            f"{sorted(_PROJECT_STATUSES)}: {bad_statuses}"
+            "content API has project status outside the CHECK set; "
+            f"count={len(bad_statuses)}"
         )
 
     if any(not p.slug for p in content.projects):
@@ -611,11 +674,7 @@ def validate_content_payload(data: dict) -> Content:
     try:
         content = Content.model_validate(data)
     except ValidationError as exc:
-        raise ContentAPIError(
-            "content API violates the /api/content contract: "
-            f"{exc.error_count()} validation error(s), first: "
-            f"{exc.errors()[0] if exc.errors() else 'n/a'}"
-        ) from exc
+        raise ContentAPIError(_safe_validation_error(exc)) from None
     _validate_semantic_rules(content)
     return content
 

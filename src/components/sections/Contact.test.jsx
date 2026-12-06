@@ -12,29 +12,36 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import Contact from "./Contact";
 import { sendEmail } from "../../services/emailService";
 
+const { socialsMock } = vi.hoisted(() => ({ socialsMock: [] }));
+
 vi.mock("../../lib/publicContent", () => ({
-    socials: [
-        {
-            name: "GitHub",
-            url: "https://github.com/from-cms",
-            icon: () => null,
-        },
-        {
-            name: "LinkedIn",
-            url: "https://linkedin.com/in/from-cms",
-            icon: () => null,
-        },
-        {
-            name: "Email",
-            url: "mailto:hello@from-cms.test",
-            icon: () => null,
-        },
-    ],
+    socials: socialsMock,
 }));
 
 vi.mock("../../services/emailService", () => ({
     sendEmail: vi.fn(),
 }));
+
+const icon = () => null;
+const github = {
+    name: "GitHub",
+    url: "https://github.com/from-cms",
+    icon,
+};
+const linkedin = {
+    name: "LinkedIn",
+    url: "https://linkedin.com/in/from-cms",
+    icon,
+};
+const validEmail = {
+    name: "Email",
+    url: "mailto:hello@from-cms.test",
+    icon,
+};
+
+function setSocials(email = validEmail) {
+    socialsMock.splice(0, socialsMock.length, github, linkedin, email);
+}
 
 const links = () =>
     Array.from(document.querySelectorAll(".contact-link-row a"));
@@ -51,6 +58,10 @@ function fillAndSubmit() {
     });
     fireEvent.click(screen.getByRole("button", { name: /send message/i }));
 }
+
+beforeEach(() => {
+    setSocials();
+});
 
 describe("Contact (U6-R4 CMS-backed social links)", () => {
     beforeEach(() => {
@@ -106,6 +117,46 @@ describe("Contact (U6-R4 CMS-backed social links)", () => {
         const linkRule = css.match(/\.contact-links a\s*\{[^}]*\}/)?.[0];
         expect(linkRule, ".contact-links a rule missing").toBeTruthy();
         expect(linkRule).toMatch(/min-height:\s*44px/);
+    });
+
+    it("copies the address portion of a validated mailto href", () => {
+        setSocials({
+            ...validEmail,
+            url: "mailto:user+tag@example.com?subject=Hello%20World",
+        });
+        const writeText = vi.fn();
+        Object.defineProperty(navigator, "clipboard", {
+            configurable: true,
+            value: { writeText },
+        });
+
+        render(<Contact />);
+        fireEvent.click(screen.getByRole("button", { name: "Copy Email address" }));
+
+        expect(writeText).toHaveBeenCalledWith("user+tag@example.com");
+    });
+
+    it.each([
+        "mailto:",
+        "mailto:not-an-email",
+        "mailto:someone@example.com?subject=Hello%0D%0ABcc:evil@example.com",
+        "mailto:someone@example.com?subject=%ZZ",
+        "https://example.com/contact",
+    ])("hides only the invalid email link and copy action for %s", (url) => {
+        setSocials({ ...validEmail, url });
+        render(<Contact />);
+
+        expect(links().map((a) => a.getAttribute("href"))).toEqual([
+            "https://linkedin.com/in/from-cms",
+            "https://github.com/from-cms",
+        ]);
+        expect(links().map((a) => a.querySelector("h4").textContent)).toEqual([
+            "LinkedIn",
+            "GitHub",
+        ]);
+        expect(
+            screen.queryByRole("button", { name: "Copy Email address" })
+        ).toBeNull();
     });
 });
 
@@ -163,6 +214,24 @@ describe("Contact (delivery states)", () => {
             expect(screen.getByText("Message sent successfully")).toBeTruthy()
         );
         expect(sendEmail).toHaveBeenCalledTimes(2);
+    });
+
+    it("revalidates fields before retrying a failed delivery", async () => {
+        sendEmail.mockRejectedValueOnce(new Error("Server asleep"));
+
+        render(<Contact />);
+        fillAndSubmit();
+
+        expect(await screen.findByRole("alert")).toHaveTextContent("Server asleep");
+        fireEvent.change(document.querySelector('#contact input[name="email"]'), {
+            target: { value: "not-an-email" },
+        });
+        fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+        expect(
+            await screen.findByText(/please fix the highlighted fields/i)
+        ).toBeTruthy();
+        expect(sendEmail).toHaveBeenCalledTimes(1);
     });
 
     it("lets the user dismiss a success message", async () => {

@@ -17,7 +17,9 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from tests.conftest import (
@@ -30,6 +32,7 @@ from tests.conftest import (
 ROLLBACK_DATABASE = "portfolio_test_rollback"
 ROLLBACK_DATABASE_PREEXISTING = "portfolio_test_rollback_preexisting"
 CASE_STUDY_DATABASE = "portfolio_test_case_study"
+IMAGE_SLUG_DATABASE = "portfolio_test_image_slug"
 
 
 def _application_tables(url: str) -> set[str]:
@@ -157,6 +160,81 @@ def _insert_existing_project(url: str) -> None:
             await asyncio.sleep(0)
 
     asyncio.run(_run())
+
+
+def _insert_project_image(url: str, slug: str, image: str) -> None:
+    async def _run() -> None:
+        engine = create_async_engine(url)
+        try:
+            async with engine.begin() as connection:
+                await connection.execute(
+                    text(
+                        "INSERT INTO project (slug, title, short_description, image, "
+                        "image_width, image_height, image_alt, seo_title, seo_description) "
+                        "VALUES (:slug, 'Project', 'Description.', :image, 1200, 800, "
+                        "'Screenshot', 'Project', 'Description.')"
+                    ),
+                    {"slug": slug, "image": image},
+                )
+        finally:
+            await engine.dispose()
+            await asyncio.sleep(0)
+
+    asyncio.run(_run())
+
+
+def _set_project_image(url: str, slug: str, image: str) -> None:
+    async def _run() -> None:
+        engine = create_async_engine(url)
+        try:
+            async with engine.begin() as connection:
+                await connection.execute(
+                    text("UPDATE project SET image = :image WHERE slug = :slug"),
+                    {"slug": slug, "image": image},
+                )
+        finally:
+            await engine.dispose()
+            await asyncio.sleep(0)
+
+    asyncio.run(_run())
+
+
+def _expect_project_image_rejection(url: str, slug: str, image: str) -> None:
+    async def _run() -> None:
+        engine = create_async_engine(url)
+        try:
+            with pytest.raises(IntegrityError):
+                async with engine.begin() as connection:
+                    await connection.execute(
+                        text(
+                            "INSERT INTO project (slug, title, short_description, image, "
+                            "image_width, image_height, image_alt, seo_title, seo_description) "
+                            "VALUES (:slug, 'Project', 'Description.', :image, 1200, 800, "
+                            "'Screenshot', 'Project', 'Description.')"
+                        ),
+                        {"slug": slug, "image": image},
+                    )
+        finally:
+            await engine.dispose()
+            await asyncio.sleep(0)
+
+    asyncio.run(_run())
+
+
+def _project_image(url: str, slug: str) -> str:
+    async def _run() -> str:
+        engine = create_async_engine(url)
+        try:
+            async with engine.connect() as connection:
+                return await connection.scalar(
+                    text("SELECT image FROM project WHERE slug = :slug"),
+                    {"slug": slug},
+                )
+        finally:
+            await engine.dispose()
+            await asyncio.sleep(0)
+
+    return asyncio.run(_run())
 
 
 def _project_title_and_case_study(url: str) -> tuple[str, object]:
@@ -309,3 +387,32 @@ def test_case_study_migration_preserves_rows_and_round_trips(
         assert case_study is None
     finally:
         _drop_and_create_database(admin_database_url, CASE_STUDY_DATABASE)
+
+
+def test_project_image_slug_migration_fails_closed_and_downgrades(
+    admin_database_url: str, test_database_url: str
+) -> None:
+    url = _with_database(test_database_url, IMAGE_SLUG_DATABASE)
+    _drop_and_create_database(admin_database_url, IMAGE_SLUG_DATABASE)
+    invalid_image = "/images/projects/a--b.webp"
+    try:
+        _run_alembic(["upgrade", "0005_project_case_study"], url)
+        _insert_project_image(url, "invalid-image", invalid_image)
+
+        with pytest.raises(AssertionError, match="ck_project_image_path"):
+            _run_alembic(["upgrade", "0006_project_image_slug"], url)
+        assert _project_image(url, "invalid-image") == invalid_image
+
+        _set_project_image(
+            url,
+            "invalid-image",
+            "/images/projects/a-b.webp",
+        )
+        _run_alembic(["upgrade", "0006_project_image_slug"], url)
+        _expect_project_image_rejection(url, "rejected-image", invalid_image)
+
+        _run_alembic(["downgrade", "0005_project_case_study"], url)
+        _insert_project_image(url, "restored-image-rule", invalid_image)
+        assert _project_image(url, "restored-image-rule") == invalid_image
+    finally:
+        _drop_and_create_database(admin_database_url, IMAGE_SLUG_DATABASE)

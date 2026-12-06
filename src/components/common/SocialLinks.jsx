@@ -1,4 +1,9 @@
 import PropTypes from "prop-types";
+
+import {
+    normalizeEmailHref,
+    normalizeExternalUrl,
+} from "../../lib/urlContract.js";
 import { socials } from "../../lib/publicContent";
 
 function SocialLinks({
@@ -12,11 +17,17 @@ function SocialLinks({
         <div className={`hero-social ${className}`.trim()}>
             {socials.map((social) => {
                 const Icon = social.icon;
+                const href =
+                    social.name === "Email"
+                        ? normalizeEmailHref(social.url)
+                        : normalizeExternalUrl(social.url);
+
+                if (href === null) return null;
 
                 return (
                     <a
                         key={social.name}
-                        href={social.url}
+                        href={href}
                         target="_blank"
                         rel="noopener noreferrer"
                         aria-label={social.name}

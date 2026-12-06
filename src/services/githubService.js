@@ -10,8 +10,10 @@
  * served as `cached` state.
  */
 
-const BACKEND_URL =
-    (import.meta.env.VITE_BACKEND_URL || import.meta.env.VITE_API_URL || "").replace(/\/$/, "");
+import {
+    BACKEND_BASE_URL,
+    BACKEND_BASE_URL_ERROR,
+} from "../lib/backendBaseUrl.js";
 
 const FALLBACK_PROFILE = {
     public_repos: 0,
@@ -20,7 +22,7 @@ const FALLBACK_PROFILE = {
     html_url: "https://github.com/riturajlabs",
     avatar_url: "https://github.com/riturajlabs.png",
     login: "riturajlabs",
-    name: "Rituraj Labh",
+    name: "Ritu Raj",
 };
 
 const FALLBACK_REPOS = [];
@@ -28,7 +30,11 @@ const FALLBACK_REPOS = [];
 let cachedResult = null;
 
 async function fetchFromBackend() {
-    const response = await fetch(`${BACKEND_URL}/api/github`, {
+    if (BACKEND_BASE_URL_ERROR) {
+        throw new Error(BACKEND_BASE_URL_ERROR);
+    }
+
+    const response = await fetch(`${BACKEND_BASE_URL}/api/github`, {
         method: "GET",
         headers: { Accept: "application/json" },
     });

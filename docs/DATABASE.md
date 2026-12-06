@@ -302,7 +302,7 @@ these do not exist:
 |---|---|---|
 | `avatar` | `profile.js:1,43` does `import profileImage from "../assets/images/ritu.webp"` — a **Vite asset import**, consumed at `Hero.jsx:145`. It resolves to a content-hashed URL. | **No column.** An asset reference, not content. Stays the code import. |
 | `bio` | The field is called `description` (`profile.js:21`, read at `Hero.jsx:83`). | Column named `description`. No `bio`. |
-| `hero_stats` | The key is `stats` (`profile.js:59`, read at `Hero.jsx:94`). | Column named `stats`. No rename. |
+| `hero_stats` | The key is `stats`; `Hero.jsx` renders valid CMS stats with a generated-count fallback. | Column named `stats`. No rename. |
 | `resume_path` | The key is `resume` (`profile.js:37`). | Column named `resume`. No rename. |
 | `phone` | **Not in `profile.js`.** No consumer. | **No column.** |
 | `email` | **Not top-level in `profile.js`.** Lives at `profile.social.email` (`profile.js:52`). | **No column.** Already in `social`. |
@@ -395,7 +395,7 @@ file, plus import swaps in two files.
 | `title` | `text` | NOT NULL | |
 | `short_description` | `text` | NOT NULL | Card text |
 | `long_description` | `text` | | Project page body |
-| `image` | `text` | NOT NULL, `CHECK (image ~ '^/images/projects/[a-z0-9-]+\.webp$')` | **Build contract** |
+| `image` | `text` | NOT NULL, CHECK: local `/images/projects/<slug>.webp` with `ProjectSlug` grammar (≤ 80), or absolute `http(s)` image URL | **Build contract** |
 | `image_width` | `integer` | NOT NULL, `CHECK (> 0)` | Replaces `PROJECT_IMAGE_DIMENSIONS` |
 | `image_height` | `integer` | NOT NULL, `CHECK (> 0)` | |
 | `image_alt` | `text` | NOT NULL | a11y |
@@ -414,8 +414,9 @@ file, plus import swaps in two files.
 **Three columns carry build-critical contracts. All three are CHECK-enforced so
 an invalid value cannot be stored:**
 
-1. **`image`** — `generate-project-pages.mjs:207-218` requires
-   `project.image === /images/projects/<slug>.webp`.
+1. **`image`** — local images use `/images/projects/<slug>.webp`, where
+   `<slug>` matches `^[a-z0-9]+(?:-[a-z0-9]+)*$` and is at most 80 characters.
+   The database CHECK also admits absolute `http(s)` URLs for CMS uploads.
 2. **`image_width` / `image_height`** — `projectImageDimensions()`
    (`src/lib/projectPages.js:117-127`) throws for a slug with no entry, and the
    generator cross-checks the values against the **real WebP header**. A CMS
@@ -718,7 +719,8 @@ database — a state that is harder to reason about than a manual deploy.
 # 9. Blog Scope — Final Decision
 
 ```text
-Blog metadata       = STATIC in v1  (src/data/blogs.js)
+Blog public section = REMOVED from home/nav/footer
+Blog metadata       = STATIC UNRENDERED PLACEHOLDER (src/data/blogs.js)
 Blog reading route  = DEFERRED
 blog_post table     = REMOVED from v1
 ```
@@ -732,11 +734,11 @@ blog_post table     = REMOVED from v1
 
 A `blog_post` table would add a 10th table, 4 CRUD endpoints, an admin screen,
 a partial unique index and a `body_md` column that is `NULL` for 100% of rows —
-to manage four strings that render as "Coming Soon" cards.
+to manage four strings that no longer render anywhere in the public app.
 
-**This does not violate the source-of-truth rule (§6).** The blog section is
-page furniture, in the same category as the navbar link array: there is no
-content to manage because no content exists.
+**This does not violate the source-of-truth rule (§6).** The static placeholder
+module is retained but the blog section is not rendered; there is no content to
+manage because no content exists.
 
 **Trigger to change.** When the first real post is written, one approved change
 introduces, together: the `blog_post` table with a non-null `body_md`, the
@@ -830,8 +832,8 @@ There is exactly one transformation layer, and it is `backend/`.
 
 **The frontend contains no mapper.** That is the point: `Hero.jsx`,
 `ProjectCard.jsx`, `Navbar.jsx` and `About.jsx` keep reading
-`profile.stats`, `project.techStack`, `profile.social` and `card.icon_key`
-exactly as they do today.
+`profile.stats` (with a generated-count fallback), `project.techStack`,
+`profile.social` and `card.icon_key` from the public payload.
 
 ## 11.2 Column → payload key
 
@@ -846,7 +848,7 @@ exactly as they do today.
 | `site_profile.description` | `profile.description` | `profile.js:21` → `Hero.jsx:83` |
 | `site_profile.location` | `profile.location` | `profile.js:33` |
 | `site_profile.resume` | `profile.resume` | `profile.js:37` |
-| `site_profile.stats` | `profile.stats` | `profile.js:59` → `Hero.jsx:94` |
+| `site_profile.stats` | `profile.stats` | `Hero.jsx` CMS stats with generated-count fallback |
 | `site_profile.social` | `profile.social` | `profile.js:49-53` → `socials.js:12-22` |
 | `site_profile.about` | `about` | `About.jsx:14-39,51,73-89` |
 | `site_profile.seo` | `seo` | `src/config/seo.js` |
@@ -936,7 +938,7 @@ index on the same column would slow writes and buy nothing.
 | One profile row | `singleton boolean UNIQUE DEFAULT true` | A duplicate profile from a race |
 | Valid slug | `CHECK (slug ~ '^[a-z0-9]+(-[a-z0-9]+)*$')` | Broken URLs, path traversal |
 | Slug uniqueness | `UNIQUE (slug)` | Duplicate canonical URLs |
-| Image path contract | `CHECK (image ~ '^/images/projects/[a-z0-9-]+\.webp$')` | **Build breakage** |
+| Image path contract | Local ProjectSlug grammar (single hyphens, ≤ 80) or absolute `http(s)` URL | **Build breakage** |
 | Image dimensions > 0 | `CHECK (> 0)` | `generate-project-pages.mjs` failing |
 | Status enum | `CHECK (status IN ('published','hidden'))` | Invalid states reaching the API |
 | SEO fields always present | Both NOT NULL with no default | A build-time assertion failure at 2 a.m. instead of at write time |
@@ -958,6 +960,7 @@ index on the same column would slow writes and buy nothing.
 | `0001_initial` | 2 | **APPLIED.** All 9 tables, indexes, CHECKs, `citext` extension |
 | `0002_certification_unique` | 7 | **APPLIED.** Adds `certification (title, issuer)` UNIQUE (§5.5, §13) |
 | `0003_project_image_url` | Neon | **APPLIED.** Drops and recreates `ck_project_image_path` so `project.image` also accepts an absolute `http(s)` object-storage URL (§10 update, ADR-012). No column, no data |
+| `0006_project_image_slug` | Phase 3 | Tightens the local path branch to the `ProjectSlug` grammar and 80-character limit while preserving remote URLs; fails rather than rewriting violating rows. Upgrade/downgrade was not run during Phase 3. |
 | ~~`0002_seed_reference`~~ | 6 | **REJECTED in Phase 6.** Seed data is not schema, and an applied data revision never re-runs, so it cannot be idempotent. Loading is `backend/db/seed.py` / `npm run seed:load` (§14.1) |
 | ~~`0003_seed_content`~~ | 6 | **REJECTED in Phase 6.** Same reason — 5 projects and the `site_profile` row come from `npm run seed:load` |
 | `0004_create_admin` | 4 | First `admin_user` row (table already exists) — still planned, not applied |
@@ -994,14 +997,27 @@ npm run seed:verify      # field-by-field diff: API response vs snapshot
 3. **Image dimensions are read from the real WebP headers**, then cross-checked
    against `PROJECT_IMAGE_DIMENSIONS`. **A mismatch fails the seed** — it means
    the file and the hand-maintained map already disagree.
-4. **Field-by-field verification** — `seed:verify` exits non-zero on any
-   difference between the API response and the snapshot.
+4. **Ownership-aware field-by-field verification** — `seed:verify` exits
+   non-zero on snapshot-owned differences; only the explicitly marked CMS-owned
+   `caseStudy: null` placeholder is exempt when the API field is present.
 5. **About cards are extracted from `About.jsx`**, which is currently the only
    place they exist.
 6. **Nothing from `knowledge_base.json` enters public content** except facts
    already visible on the site. Notably: CGPA, semester and graduation year for
    an institution not published on the site are **excluded** (`SECURITY.md` §3.2).
    The `education` entity was removed, so there is nowhere for them to go.
+
+**Case-study ownership:** `project.case_study` is CMS-managed, not
+source-managed. Extraction emits `caseStudy: null` for payload-shape
+compatibility, but absent/null snapshot values are not deletion requests.
+Ordinary seed and bootstrap operations never overwrite an existing case study;
+a non-null snapshot value may initialize a newly inserted project. Explicit
+CMS updates with `case_study: null` remain the deletion path. Since the strict
+`seed:verify` comparison must not treat a CMS-owned value as source drift,
+extraction marks `projects[].caseStudy` as CMS-owned in `_migration`. The
+comparator ignores only the extractor's explicit null placeholder when the API
+field is present; absent fields, non-null snapshot values, and all other
+snapshot-owned fields remain strict differences.
 
 ## 14.2 Data Lifecycle
 
@@ -1058,6 +1074,7 @@ to Phase 6 and Phase 11.
 - [x] Every index in §12 exists. `project (slug)` and `admin_session (token_hash)` are the UNIQUE constraint indexes themselves, so the lookup is covered without a duplicate index; the rest are named indexes in `0001_initial`, plus the `certification (title, issuer)` UNIQUE that `0002_certification_unique` adds.
 - [x] `site_profile` singleton rejects a second row.
 - [x] `project.image` CHECK rejects `/images/projects/../../etc/passwd`.
+- [ ] `project.image` CHECK accepts only single-hyphen local slugs up to 80 characters. — migration `0006_project_image_slug`; pending execution.
 - [x] `project.image_width` CHECK rejects `0` and `-5`.
 - [x] `project.slug` CHECK rejects `../etc`, `Upper`, `with space`.
 - [x] `skill` FK cascade deletes skills when the category is deleted.

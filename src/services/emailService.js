@@ -3,17 +3,17 @@
  *
  * Sends form submissions to the FastAPI backend at `/api/contact`.
  *
- * In production (`VITE_BACKEND_URL` unset) the call is SAME-ORIGIN so it
- * routes through Vercel's edge middleware (see `middleware.js` at the repo
- * root), which injects the shared `X-API-Key` header before the rewrite
- * forwards the request to the Render backend.
+ * In production (`VITE_BACKEND_URL` unset) the call is same-origin and the
+ * Vercel rewrite forwards it directly to the backend. Contact is public and is
+ * handled by edge middleware for signed client identity, not the chat key.
  *
- * For local dev, set `VITE_BACKEND_URL=http://localhost:8000` in `.env`
- * to bypass the rewrite and hit FastAPI directly.
+ * In local dev, Vite proxies `/api/contact` to the backend on port 8001.
  */
 
-const BACKEND_URL =
-    (import.meta.env.VITE_BACKEND_URL || import.meta.env.VITE_API_URL || "").replace(/\/$/, "");
+import {
+    BACKEND_BASE_URL,
+    BACKEND_BASE_URL_ERROR,
+} from "../lib/backendBaseUrl.js";
 
 export const CONTACT_TIMEOUT_MS = 12000;
 
@@ -27,6 +27,9 @@ export async function sendEmail(
 ) {
     if (signal?.aborted) {
         throw requestError("AbortError", "Message sending was cancelled.");
+    }
+    if (BACKEND_BASE_URL_ERROR) {
+        throw requestError("ConfigurationError", BACKEND_BASE_URL_ERROR);
     }
 
     const controller = new AbortController();
@@ -57,7 +60,7 @@ export async function sendEmail(
 
     try {
         const response = await Promise.race([
-            fetch(`${BACKEND_URL}/api/contact`, {
+            fetch(`${BACKEND_BASE_URL}/api/contact`, {
                 method: "POST",
                 headers: {
                     "Content-Type": "application/json",

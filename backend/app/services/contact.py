@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import logging
 import re
+from typing import Any
 
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,6 +28,7 @@ from app.config import get_settings
 from app.models import ContactMessage
 
 logger = logging.getLogger("app.contact")
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 
 # Characters that can terminate an SMTP header line. A contact `name` or a
 # subject must never contain one: even though Resend's HTTPS API takes JSON (not
@@ -40,36 +42,6 @@ _HEADER_UNSAFE = str.maketrans({"\r": " ", "\n": " ", "\x00": " "})
 def _single_line(value: str) -> str:
     """Collapse CR/LF/NUL to spaces so a value cannot inject a header line."""
     return value.translate(_HEADER_UNSAFE)
-
-
-# Resend error bodies quote the account's own address (e.g. "You can only send
-# testing emails to your own email address (someone@example.com)"). That is
-# personal contact data and must never reach the logs, so every address in a
-# provider message is masked before it is recorded.
-_EMAIL_IN_TEXT = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
-
-
-def _provider_error_summary(response: httpx.Response) -> str:
-    """A small, PII-free summary of a Resend error response.
-
-    Only the structured fields Resend documents (`name`, `statusCode`) and a
-    length-capped, email-masked `message` are kept. An unparseable body is
-    reported by shape, never dumped: it could be HTML or echo request contents.
-    """
-    try:
-        body = response.json()
-    except ValueError:
-        return "unparseable error body"
-
-    if not isinstance(body, dict):
-        return "unparseable error body"
-
-    name = str(body.get("name", "error"))[:60]
-    status_code = body.get("statusCode", response.status_code)
-    message = _EMAIL_IN_TEXT.sub("<email>", str(body.get("message", "")))[:200]
-    if message:
-        return f"name={name} status={status_code} message={message}"
-    return f"name={name} status={status_code}"
 
 
 def derive_subject(name: str) -> str:
@@ -113,6 +85,51 @@ async def mark_delivery(db: AsyncSession, record: ContactMessage, delivery_statu
     row must survive a send outage so nothing is lost (`DATABASE.md` §5.6)."""
     record.delivery_status = delivery_status
     await db.commit()
+
+
+def _safe_provider_error_name(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    name = value.strip()
+    if not name:
+        return None
+    # Keep only a compact machine-readable token; never log raw provider text.
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", name)[:64] or None
+
+
+def _redact_provider_detail(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    detail = value.strip()
+    if not detail:
+        return None
+    if _EMAIL_RE.search(detail) or "<" in detail or ">" in detail:
+        return "<email>"
+    # Never log provider message text; it may contain personal data.
+    return None
+
+
+def _provider_error_fields(response: httpx.Response) -> dict[str, Any]:
+    fields: dict[str, Any] = {"status_code": response.status_code}
+    try:
+        body = response.json()
+    except Exception:
+        fields["provider_error_body"] = "unparseable error body"
+        return fields
+
+    if isinstance(body, dict):
+        name = _safe_provider_error_name(body.get("name"))
+        if name:
+            fields["provider_error_name"] = name
+        detail = _redact_provider_detail(body.get("message"))
+        if detail:
+            fields["provider_error_detail"] = detail
+        if "name" not in body and "message" not in body:
+            fields["provider_error_body"] = "unrecognized error body"
+        return fields
+
+    fields["provider_error_body"] = "unrecognized error body"
+    return fields
 
 
 async def send_via_resend(
@@ -172,10 +189,29 @@ async def send_via_resend(
         )
 
     if response.status_code >= 400:
-        logger.error(
-            "Resend API error %s: %s",
-            response.status_code,
-            _provider_error_summary(response),
+        error_fields = _provider_error_fields(response)
+        safe_parts = ["contact_provider_response_failed", f"status={response.status_code}"]
+        error_name = error_fields.get("provider_error_name")
+        if error_name:
+            safe_parts.append(f"error={error_name}")
+        error_body = error_fields.get("provider_error_body")
+        if error_body:
+            safe_parts.append(str(error_body))
+        error_detail = error_fields.get("provider_error_detail")
+        if error_detail:
+            safe_parts.append(f"detail={error_detail}")
+        # Stable event name for structured filtering; message includes safe tokens
+        # for human-readable logs without exposing provider PII/body content.
+        logger.log(
+            logging.ERROR,
+            " ".join(safe_parts),
+            extra={
+                "event": "contact_provider_response_failed",
+                "error": "HTTPStatusError",
+                "provider": "resend",
+                "operation": "send",
+                **error_fields,
+            },
         )
         raise httpx.HTTPStatusError(
             f"Resend returned {response.status_code}",

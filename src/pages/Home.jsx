@@ -18,10 +18,6 @@ const Certifications = lazy(() =>
     import("../components/sections/Certifications")
 );
 
-const Blog = lazy(() =>
-    import("../components/sections/Blog")
-);
-
 const Contact = lazy(() =>
     import("../components/sections/Contact")
 );
@@ -54,8 +50,6 @@ function Home() {
                 <GithubStats />
 
                 <Certifications />
-
-                <Blog />
 
                 <Contact />
 

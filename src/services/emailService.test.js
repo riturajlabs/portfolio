@@ -87,4 +87,71 @@ describe("sendEmail", () => {
             "Please use a valid email."
         );
     });
+
+    describe("backend origin isolation", () => {
+        afterEach(() => {
+            vi.unstubAllEnvs();
+            vi.unstubAllGlobals();
+            vi.resetModules();
+        });
+
+        it.each([
+            ["VITE_BACKEND_URL", "https://portfolio-api-j7xc.onrender.com"],
+            ["VITE_API_URL", "https://portfolio-lxdx.onrender.com"],
+        ])(
+            "fails closed in Preview when %s points at production %s",
+            async (envKey, origin) => {
+                vi.resetModules();
+                vi.stubGlobal("__VERCEL_ENV__", "preview");
+                vi.stubEnv("VITE_BACKEND_URL", "");
+                vi.stubEnv("VITE_API_URL", "");
+                vi.stubEnv(envKey, origin);
+                const fetchMock = vi.fn();
+                vi.stubGlobal("fetch", fetchMock);
+
+                const { sendEmail: isolatedSendEmail } = await import("./emailService");
+
+                await expect(isolatedSendEmail(PAYLOAD)).rejects.toMatchObject({
+                    name: "ConfigurationError",
+                });
+                expect(fetchMock).not.toHaveBeenCalled();
+            }
+        );
+
+        it("fails closed when configured backend origin is malformed", async () => {
+            vi.resetModules();
+            vi.stubGlobal("__VERCEL_ENV__", "preview");
+            vi.stubEnv("VITE_BACKEND_URL", "javascript:alert(1)");
+            vi.stubEnv("VITE_API_URL", "");
+            const fetchMock = vi.fn();
+            vi.stubGlobal("fetch", fetchMock);
+
+            const { sendEmail: isolatedSendEmail } = await import("./emailService");
+
+            await expect(isolatedSendEmail(PAYLOAD)).rejects.toMatchObject({
+                name: "ConfigurationError",
+            });
+            expect(fetchMock).not.toHaveBeenCalled();
+        });
+
+        it("uses a legitimate staging origin in Preview", async () => {
+            vi.resetModules();
+            vi.stubGlobal("__VERCEL_ENV__", "preview");
+            vi.stubEnv("VITE_BACKEND_URL", "");
+            vi.stubEnv("VITE_API_URL", "https://staging-api.example/");
+            const fetchMock = vi.fn().mockResolvedValue({
+                ok: true,
+                json: async () => ({ ok: true }),
+            });
+            vi.stubGlobal("fetch", fetchMock);
+
+            const { sendEmail: isolatedSendEmail } = await import("./emailService");
+
+            await expect(isolatedSendEmail(PAYLOAD)).resolves.toEqual({ ok: true });
+            expect(fetchMock).toHaveBeenCalledWith(
+                "https://staging-api.example/api/contact",
+                expect.objectContaining({ method: "POST" })
+            );
+        });
+    });
 });

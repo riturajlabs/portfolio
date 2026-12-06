@@ -3,6 +3,11 @@ import { Helmet } from "react-helmet-async";
 import { seo } from "../../lib/publicContent";
 
 import { robotsDirective, serializeStructuredData } from "../../lib/projectPages";
+import {
+    normalizeEmailAddress,
+    normalizeEmailHref,
+    normalizeExternalUrl,
+} from "../../lib/urlContract.js";
 
 
 export default function SEO({
@@ -32,6 +37,12 @@ export default function SEO({
 
     const robotsValue = robotsDirective(robots);
 
+    const canonicalUrl =
+        normalizeExternalUrl(url) || normalizeExternalUrl(seo.url) || "";
+
+    const socialImage =
+        normalizeExternalUrl(image) || normalizeExternalUrl(seo.image) || "";
+
 
     // `seo.person.address` is optional in the content contract
     // (Person.address is `PostalAddress | None`), and a PostalAddress may
@@ -49,8 +60,13 @@ export default function SEO({
         );
 
 
-    const personId = `${seo.url}#person`;
-    const websiteId = `${seo.url}#website`;
+    const personId = `${canonicalUrl}#person`;
+    const websiteId = `${canonicalUrl}#website`;
+
+    const barePersonEmail = normalizeEmailAddress(seo.person.email);
+    const personEmail = barePersonEmail
+        ? normalizeEmailHref(`mailto:${barePersonEmail}`)
+        : null;
 
 
     // =========================================================
@@ -83,15 +99,15 @@ export default function SEO({
 
                 "alternateName": seo.person.alternateName,
 
-                "url": seo.url,
+                "url": canonicalUrl,
 
-                "image": seo.image,
+                "image": socialImage,
 
                 "jobTitle": seo.person.jobTitle,
 
                 "description": seo.description,
 
-                "email": `mailto:${seo.person.email}`,
+                ...(personEmail ? { "email": personEmail } : {}),
 
                 "address": hasPostalAddress
                     ? {
@@ -143,7 +159,7 @@ export default function SEO({
 
                 "@id": websiteId,
 
-                "url": seo.url,
+                "url": canonicalUrl,
 
                 "name": seo.siteName,
 
@@ -220,7 +236,7 @@ export default function SEO({
 
             <link
                 rel="canonical"
-                href={url}
+                href={canonicalUrl}
             />
 
 
@@ -281,13 +297,13 @@ export default function SEO({
 
             <meta
                 property="og:url"
-                content={url}
+                content={canonicalUrl}
             />
 
 
             <meta
                 property="og:image"
-                content={image}
+                content={socialImage}
             />
 
 
@@ -347,7 +363,7 @@ export default function SEO({
 
             <meta
                 name="twitter:image"
-                content={image}
+                content={socialImage}
             />
 
 

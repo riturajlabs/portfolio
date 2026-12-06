@@ -22,7 +22,6 @@ gate.
 
 from __future__ import annotations
 
-import re
 from datetime import datetime
 from typing import Any
 
@@ -30,26 +29,21 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from app.registry import ICON_KEYS, UNKNOWN_ICON_KEY
 from app.schemas.content import About, CaseStudy, Person, Robots, Social, Stat
+from app.schemas.url_contract import (
+    PROJECT_SLUG_MAX_LENGTH,
+    is_email_address,
+    normalize_case_study_urls,
+    normalize_external_url,
+    normalize_image_url,
+    normalize_project_slug,
+    normalize_resume_url,
+)
 
 _STRICT = ConfigDict(extra="forbid")
 
-# `API.md` §6.4 and the `project.slug_format` / `slug_length` CHECKs.
-SLUG_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
-SLUG_MAX_LENGTH = 80
-
-# The `project.image_path` CHECK accepts two shapes, and this is the same pair.
-#
-# 1. The original in-repo path: an image committed under
-#    `public/images/projects/<slug>.webp`. Path traversal never reaches a
-#    filesystem here and cannot match the pattern in any case: `..` and extra `/`
-#    are not in the character class after the fixed prefix.
-# 2. An object-storage URL written by `POST /api/admin/uploads`: the anonymous
-#    public URL of a `public_read` bucket. It is absolute http(s) and carries no
-#    whitespace, quotes or angle brackets, so it is a valid HTML attribute value
-#    and a valid `src`. No other scheme (`javascript:`, `data:`) is admitted,
-#    because the value is emitted straight into the build as an `<img src>`.
-IMAGE_PATTERN = re.compile(r"^/images/projects/[a-z0-9-]+\.webp$")
-IMAGE_URL_PATTERN = re.compile(r"^https?://[^\s\"'<>]+$")
+# Slug shape and URL normalization now live in the shared contract module. The
+# alias keeps the validation error message stable.
+SLUG_MAX_LENGTH = PROJECT_SLUG_MAX_LENGTH
 
 PROJECT_STATUS_VALUES = ("published", "hidden")
 MESSAGE_STATUS_VALUES = ("read", "archived")
@@ -74,13 +68,15 @@ _PROJECT_NON_NULLABLE = (
     "seo_description",
 )
 
-HTTP_URL_PATTERN = re.compile(r"^https?://")
+# `site_profile` columns that are `NOT NULL`. JSONB fields are replaced as whole
+# objects, so an explicit `null` must not be allowed to reach the flush.
+_PROFILE_NON_NULLABLE = ("resume", "social", "about", "seo")
 
 
 def validate_slug(value: str) -> str:
     if len(value) > SLUG_MAX_LENGTH:
         raise ValueError(f"Must be {SLUG_MAX_LENGTH} characters or fewer.")
-    if not SLUG_PATTERN.match(value):
+    if normalize_project_slug(value) is None:
         raise ValueError("Must be lowercase letters, digits and single hyphens.")
     return value
 
@@ -92,23 +88,35 @@ def validate_icon_key(value: str) -> str:
 
 
 def validate_http_url(value: str | None) -> str | None:
+    """Validate and canonicalize an optional ExternalUrl before persistence."""
     if value is None or value == "":
         return None
-    if not HTTP_URL_PATTERN.match(value):
-        raise ValueError("Must start with http:// or https://.")
-    return value
+    normalized = normalize_external_url(value)
+    if normalized is None:
+        raise ValueError("Must be a full http(s) URL.")
+    return normalized
 
 
 def validate_image(value: str) -> str:
     """Accept the in-repo path or an object-storage URL (`API.md` §6.4).
 
-    Both shapes are what the database CHECK accepts, so a value that passes here
-    cannot be rejected by the constraint. Anything else — a relative path, a
-    `data:`/`javascript:` URL, a URL with a space — is a `422` naming the field.
+    A local path must use a ProjectSlug segment; a remote value must satisfy
+    ExternalUrl. Both are canonicalized before the value reaches the database.
     """
-    if IMAGE_PATTERN.match(value) or IMAGE_URL_PATTERN.match(value):
-        return value
-    raise ValueError("Must be /images/projects/<slug>.webp or an absolute http(s) URL.")
+    normalized = normalize_image_url(value)
+    if normalized is None:
+        raise ValueError("Must be /images/projects/<slug>.webp or an absolute http(s) URL.")
+    return normalized
+
+
+def validate_resume(value: str | None) -> str | None:
+    """Validate and canonicalize a ResumeUrl; empty values are refused."""
+    if value is None:
+        return None
+    normalized = normalize_resume_url(value)
+    if normalized is None:
+        raise ValueError("Must be a resume URL or a safe internal path.")
+    return normalized
 
 
 def validate_status(value: str) -> str:
@@ -213,6 +221,11 @@ class ProjectCreateIn(BaseModel):
     live_url: str | None = None
     github_url: str | None = None
 
+    @field_validator("case_study", mode="before")
+    @classmethod
+    def _case_study_urls(cls, value: Any) -> Any:
+        return normalize_case_study_urls(value)
+
     @field_validator("slug")
     @classmethod
     def _slug(cls, value: str | None) -> str | None:
@@ -276,6 +289,11 @@ class ProjectUpdateIn(BaseModel):
     github_url: str | None = None
     seo_title: str | None = None
     seo_description: str | None = None
+
+    @field_validator("case_study", mode="before")
+    @classmethod
+    def _case_study_urls(cls, value: Any) -> Any:
+        return normalize_case_study_urls(value)
 
     @field_validator("slug")
     @classmethod
@@ -520,6 +538,22 @@ class SeoAdmin(BaseModel):
     person: Person
 
 
+class AdminSocialOut(BaseModel):
+    """Admin read shape for profile social links.
+
+    The public content contract requires fully valid URLs/email (`Social`), but a
+    seeded/minimal admin profile may not have social links configured yet. The
+    admin editor needs to read and render that state without turning a profile
+    GET into a 500; write validation remains strict via `ProfileUpdateIn.social`.
+    """
+
+    model_config = _STRICT
+
+    github: str = ""
+    linkedin: str = ""
+    email: str = ""
+
+
 class ProfileOut(BaseModel):
     model_config = _STRICT
 
@@ -538,7 +572,7 @@ class ProfileOut(BaseModel):
     # the admin GET exposes it; the public content payload never does.
     resume_key: str | None = None
     stats: list[Stat] = Field(default_factory=list)
-    social: Social
+    social: AdminSocialOut
     about: About
     seo: SeoAdmin
     updated_at: datetime
@@ -563,9 +597,54 @@ class ProfileUpdateIn(BaseModel):
     about: About | None = None
     seo: SeoAdmin | None = None
 
+    @field_validator("resume")
+    @classmethod
+    def _resume(cls, value: str | None) -> str | None:
+        return validate_resume(value)
+
+    @field_validator("social", mode="before")
+    @classmethod
+    def _social(cls, value: Any) -> Any:
+        if not isinstance(value, dict):
+            return value
+        normalized = dict(value)
+        for key in ("github", "linkedin"):
+            if key in normalized:
+                candidate = normalize_external_url(normalized[key])
+                if candidate is None:
+                    raise ValueError(f"social.{key} must be a full http(s) URL.")
+                normalized[key] = candidate
+        if "email" in normalized and not is_email_address(normalized["email"]):
+            raise ValueError("social.email must be a bare email address.")
+        return normalized
+
+    @field_validator("seo", mode="before")
+    @classmethod
+    def _seo(cls, value: Any) -> Any:
+        if not isinstance(value, dict):
+            return value
+        normalized = dict(value)
+        if "image" in normalized:
+            candidate = normalize_image_url(normalized["image"])
+            if candidate is None:
+                raise ValueError("seo.image must be an ImageUrl.")
+            normalized["image"] = candidate
+        person = normalized.get("person")
+        if isinstance(person, dict) and person.get("email") is not None:
+            if not is_email_address(person["email"]):
+                raise ValueError("seo.person.email must be a bare email address.")
+        return normalized
+
     @model_validator(mode="after")
     def _non_empty(self) -> ProfileUpdateIn:
         _require_field_set(self)
+        return self
+
+    @model_validator(mode="after")
+    def _reject_explicit_nulls(self) -> ProfileUpdateIn:
+        for name in _PROFILE_NON_NULLABLE:
+            if name in self.model_fields_set and getattr(self, name) is None:
+                raise ValueError(f"{name} cannot be null.")
         return self
 
 

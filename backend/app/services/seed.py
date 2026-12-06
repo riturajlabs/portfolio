@@ -6,6 +6,7 @@ safely reused by the one-time admin bootstrap endpoint and database seed CLI.
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -15,12 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Certification, Project, SiteProfile, Skill, SkillCategory
 from app.registry import ICON_KEYS
-from app.schemas.admin_content import (
-    IMAGE_PATTERN,
-    SLUG_MAX_LENGTH,
-    SLUG_PATTERN,
-    validate_http_url,
-)
+from app.schemas.admin_content import validate_http_url
 from app.schemas.content import (
     About,
     Profile,
@@ -34,6 +30,17 @@ from app.schemas.content import (
 )
 from app.schemas.content import (
     Skill as SkillOut,
+)
+from app.schemas.url_contract import (
+    PROJECT_SLUG_MAX_LENGTH,
+    PROJECT_SLUG_PATTERN,
+    is_email_address,
+    is_external_url,
+    is_image_url,
+    is_resume_url,
+    normalize_case_study_urls,
+    normalize_external_url,
+    normalize_image_url,
 )
 
 SEO_TITLE_MAX = 70
@@ -91,8 +98,62 @@ def _check_length(value: str, limit: int, where: str) -> None:
         raise SeedError(f"{where}: longer than {limit} characters ({len(value)})")
 
 
+def _normalized_url(value: Any, normalizer: Any) -> Any:
+    normalized = normalizer(value)
+    return value if normalized is None else normalized
+
+
+def _normalize_snapshot_urls(root: dict[str, Any]) -> dict[str, Any]:
+    """Canonicalize URL fields before validation and persistence.
+
+    Invalid values are left untouched so the validation below rejects them.
+    The caller's snapshot is never mutated.
+    """
+    normalized = deepcopy(root)
+
+    profile = normalized.get("profile")
+    if isinstance(profile, dict):
+        social = profile.get("social")
+        if isinstance(social, dict):
+            for key in ("github", "linkedin"):
+                if key in social:
+                    social[key] = _normalized_url(social[key], normalize_external_url)
+
+    projects = normalized.get("projects")
+    if isinstance(projects, list):
+        for project in projects:
+            if not isinstance(project, dict):
+                continue
+            for key in ("live", "github"):
+                if key in project:
+                    project[key] = _normalized_url(project[key], normalize_external_url)
+            if "image" in project:
+                project["image"] = _normalized_url(project["image"], normalize_image_url)
+            if "caseStudy" in project:
+                project["caseStudy"] = normalize_case_study_urls(project["caseStudy"])
+
+    certifications = normalized.get("certifications")
+    if isinstance(certifications, list):
+        for certification in certifications:
+            if isinstance(certification, dict) and "credential_url" in certification:
+                certification["credential_url"] = _normalized_url(
+                    certification["credential_url"], normalize_external_url
+                )
+
+    seo = normalized.get("seo")
+    if isinstance(seo, dict):
+        if "image" in seo:
+            seo["image"] = _normalized_url(seo["image"], normalize_image_url)
+        same_as = seo.get("sameAs")
+        if isinstance(same_as, list):
+            seo["sameAs"] = [_normalized_url(item, normalize_external_url) for item in same_as]
+
+    return normalized
+
+
 def validate_snapshot(snapshot: Any) -> SeedData:
     root = _require_mapping(snapshot, "snapshot")
+    root = _normalize_snapshot_urls(root)
     missing = [key for key in CONTENT_KEYS if key not in root]
     if missing:
         raise SeedError(f"snapshot is missing {missing}")
@@ -116,22 +177,44 @@ def validate_snapshot(snapshot: Any) -> SeedData:
     except Exception as exc:
         raise SeedError(f"pydantic validation failed: {exc}") from exc
 
+    if not is_resume_url(profile.resume):
+        raise SeedError(f"profile.resume: {profile.resume!r} is not a ResumeUrl")
     if profile.resume != "/Ritu_Raj_Full_Stack_Developer_Resume.pdf":
         raise SeedError(
             "profile.resume must be the tracked /Ritu_..._Resume.pdf path, "
             f"got {profile.resume!r}"
         )
+    for field_name in ("github", "linkedin"):
+        value = getattr(profile.social, field_name)
+        if not is_external_url(value):
+            raise SeedError(f"profile.social.{field_name}: {value!r} is not an ExternalUrl")
+    if not is_email_address(profile.social.email):
+        raise SeedError(f"profile.social.email: {profile.social.email!r} is not a bare email address")
+    if not is_image_url(seo.image):
+        raise SeedError(f"seo.image: {seo.image!r} is not an ImageUrl")
+    for index, value in enumerate(seo.sameAs):
+        if not is_external_url(value):
+            raise SeedError(f"seo.sameAs[{index}]: {value!r} is not an ExternalUrl")
+    if seo.person.email is not None and not is_email_address(seo.person.email):
+        raise SeedError(
+            f"seo.person.email: {seo.person.email!r} is not a bare email address"
+        )
 
     seen_slugs: set[str] = set()
     for project in projects:
         where = f"project {project.slug!r}"
-        if len(project.slug) > SLUG_MAX_LENGTH or not SLUG_PATTERN.match(project.slug):
-            raise SeedError(f"{where}: slug fails the DB CHECK {SLUG_PATTERN.pattern}")
+        if (
+            len(project.slug) > PROJECT_SLUG_MAX_LENGTH
+            or PROJECT_SLUG_PATTERN.fullmatch(project.slug) is None
+        ):
+            raise SeedError(
+                f"{where}: slug fails the DB CHECK {PROJECT_SLUG_PATTERN.pattern}"
+            )
         if project.slug in seen_slugs:
             raise SeedError(f"{where}: duplicate slug")
         seen_slugs.add(project.slug)
-        if not IMAGE_PATTERN.match(project.image):
-            raise SeedError(f"{where}: image fails the DB CHECK {IMAGE_PATTERN.pattern}")
+        if not is_image_url(project.image):
+            raise SeedError(f"{where}.image: {project.image!r} is not an ImageUrl")
         if project.image != f"/images/projects/{project.slug}.webp":
             raise SeedError(f"{where}: image does not match the slug-derived path")
         if project.image_width <= 0 or project.image_height <= 0:
@@ -207,6 +290,44 @@ def _apply(row: Any, changes: dict[str, Any]) -> bool:
     return changed
 
 
+async def _upsert_project(
+    session: AsyncSession, project: ProjectOut, report: Counts
+) -> None:
+    changes = {
+        "title": project.title,
+        "short_description": project.description,
+        "long_description": project.longDescription,
+        "image": project.image,
+        "image_width": project.image_width,
+        "image_height": project.image_height,
+        "image_alt": project.imageAlt,
+        "category": project.category,
+        "tech_stack": list(project.techStack),
+        "status": project.status,
+        "featured": project.featured,
+        "indexable": project.indexable,
+        "display_order": project.display_order,
+        "live_url": project.live,
+        "github_url": project.github,
+        "seo_title": project.seoTitle,
+        "seo_description": project.seoDescription,
+    }
+    row = await session.scalar(select(Project).where(Project.slug == project.slug))
+    if row is None:
+        case_study = (
+            project.caseStudy.model_dump(mode="json", by_alias=True)
+            if project.caseStudy is not None
+            else None
+        )
+        session.add(Project(slug=project.slug, case_study=case_study, **changes))
+        report.inserted += 1
+    # A snapshot can initialize a case study, but only the CMS can change an existing one.
+    elif _apply(row, changes):
+        report.updated += 1
+    else:
+        report.unchanged += 1
+
+
 async def seed_content(session: AsyncSession, data: SeedData) -> dict[str, Counts]:
     report: dict[str, Counts] = {
         name: Counts() for name in ("site_profile", "project", "skill_category", "skill", "certification")
@@ -243,33 +364,9 @@ async def seed_content(session: AsyncSession, data: SeedData) -> dict[str, Count
     snapshot_slugs: set[str] = set()
     for project in data.projects:
         snapshot_slugs.add(project.slug)
-        changes = {
-            "title": project.title,
-            "short_description": project.description,
-            "long_description": project.longDescription,
-            "image": project.image,
-            "image_width": project.image_width,
-            "image_height": project.image_height,
-            "image_alt": project.imageAlt,
-            "category": project.category,
-            "tech_stack": list(project.techStack),
-            "status": project.status,
-            "featured": project.featured,
-            "indexable": project.indexable,
-            "display_order": project.display_order,
-            "live_url": project.live,
-            "github_url": project.github,
-            "seo_title": project.seoTitle,
-            "seo_description": project.seoDescription,
-        }
-        row = await session.scalar(select(Project).where(Project.slug == project.slug))
-        if row is None:
-            session.add(Project(slug=project.slug, **changes))
-            report["project"].inserted += 1
-        elif _apply(row, changes):
-            report["project"].updated += 1
-        else:
-            report["project"].unchanged += 1
+        # Existing case studies are CMS-owned. Snapshot nulls preserve the public
+        # shape but are not deletion requests; only CMS updates may clear them.
+        await _upsert_project(session, project, report["project"])
     await session.flush()
 
     orphans = await session.scalars(select(Project.slug).where(Project.slug.notin_(snapshot_slugs)))

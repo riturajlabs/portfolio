@@ -74,6 +74,9 @@ describe("extract-content.mjs", () => {
       about_cards: 4,
     });
     expect(snapshot._migration.omitted.length).toBeGreaterThan(0);
+    expect(snapshot._migration.ownership).toEqual({
+      "projects[].caseStudy": "cms",
+    });
     expect(snapshot.profile.resume).toBe("/Ritu_Raj_Full_Stack_Developer_Resume.pdf");
     expect(snapshot.profile).not.toHaveProperty("seo");
     expect(snapshot.profile).not.toHaveProperty("techStack");
@@ -105,6 +108,18 @@ describe("extract-content.mjs", () => {
       expect(project.live).toMatch(/^https:\/\//);
       expect(project.github).toMatch(/^https:\/\//);
     }
+  });
+
+  it("canonicalizes historic bare-host URLs without changing their destinations", () => {
+    const snapshot = JSON.parse(first);
+    const liveUrls = new Map(
+      snapshot.projects.map((project) => [project.slug, project.live])
+    );
+
+    expect(liveUrls.get("stayora")).toBe("https://stayora-cuh3.onrender.com/");
+    expect(liveUrls.get("scientific-calculator")).toBe(
+      "https://ritu-scientific-calculator.netlify.app/"
+    );
   });
 
   it("flattens skills into 4 categories with registry icon keys", () => {

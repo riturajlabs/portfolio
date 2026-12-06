@@ -41,10 +41,10 @@ no CSS-in-JS.
 | `hero.css` | 287 | Hero section |
 | `about.css` | 198 | About section, info cards |
 | `skills.css` | 134 | Skill categories and chips |
-| `projects.css` | 384 | Project grid, cards, modal |
+| `projects.css` | 384 | Project grid, cards, direct case-study links (no modal) |
 | `github.css` | 250 | GitHub stats and repo list |
 | `certifications.css` | 145 | Certification cards |
-| `blogs.css` | 155 | Blog cards |
+| `blogs.css` | 155 | Unused CSS for the removed public Blog section |
 | `contacts.css` | 335 | Contact form |
 | `footer.css` | 290 | Footer |
 | `chat.css` | 709 | AI chat widget |
@@ -162,7 +162,8 @@ Both themes define all four.
 | `--transition-slow` | `.45s ease` |
 
 **Additionally:** `framer-motion` drives scroll reveals, card hovers, the mobile
-menu, modal transitions and the chat widget.
+menu, chat/admin dialog transitions and the chat widget. There is no ProjectCard
+modal.
 
 **Rule:** `prefers-reduced-motion: reduce` must disable transforms and
 transitions. It is already honoured in the components — every new animation must

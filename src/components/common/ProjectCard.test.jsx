@@ -1,18 +1,7 @@
-// U5 regression (docs/PORTFOLIO_UPGRADE.md §7 U5):
-//  1. FE-12 — the project details modal must trap Tab inside the
-//     dialog (modelled on ChatAssistant's trap), close on Escape and
-//     restore focus to the trigger.
-//  2. Image treatment — card and modal images carry explicit
-//     width/height so the fixed containers never shift layout.
-//  3. Theme consistency — the FE-16 overlays, the hover elevation and
-//     every text colour the modal/cards use come from theme tokens
-//     that pass AA in both themes (measured in-browser during the U5
-//     planning probe; these contracts pin the source of each fix).
-
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { beforeAll, describe, expect, it } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import { render, screen } from "@testing-library/react";
 
 import ProjectCard from "./ProjectCard";
 
@@ -30,165 +19,192 @@ const PROJECT = {
     image: "/images/projects/webchat-ai.webp",
     imageAlt: "WebChat AI dashboard",
     featured: true,
-    category: "AI",
     techStack: ["React", "Node.js"],
-    highlights: ["Shipped to production"],
+    github: "https://github.com/riturajlabs/webchat-AI",
+    live: "https://webchat-ai.vercel.app/",
 };
 
-// jsdom performs no layout, so every element reports
-// offsetParent === null and the trap's visibility filter would drop
-// every focusable. Mirror the usual jsdom workaround: non-null
-// offsetParent for attached elements.
-beforeAll(() => {
-    Object.defineProperty(HTMLElement.prototype, "offsetParent", {
-        configurable: true,
-        get() {
-            return this.parentElement;
-        },
-    });
-});
-
-function openModal() {
-    render(<ProjectCard project={PROJECT} />);
-    // Exact name: the image overlay also renders a "View Details"
-    // control, so a loose /details/i matcher hits both.
-    fireEvent.click(screen.getByRole("button", { name: "Details" }));
-    return screen.getByRole("dialog", { name: /WebChat AI details/i });
+function renderCard(overrides = {}) {
+    return render(<ProjectCard project={{ ...PROJECT, ...overrides }} />);
 }
 
-describe("ProjectCard (U5 FE-12 modal focus trap)", () => {
-    it("renders the card, tags, featured badge and the project-page link", () => {
-        render(<ProjectCard project={PROJECT} />);
+describe("ProjectCard (simple action model)", () => {
+    it("renders one primary case-study action and a linked image", () => {
+        const { container } = render(<ProjectCard project={PROJECT} />);
 
         expect(screen.getByText("WebChat AI")).toBeTruthy();
         expect(screen.getByText("React")).toBeTruthy();
         expect(screen.getByText("Featured")).toBeTruthy();
 
-        const link = screen.getByRole("link", {
-            name: "View project: WebChat AI",
+        const primary = screen.getByRole("link", {
+            name: "View case study: WebChat AI",
         });
-        expect(link).toHaveAttribute("href", "/projects/webchat-ai/");
+        expect(primary).toHaveAttribute("href", "/projects/webchat-ai/");
+
+        const imageLink = screen.getByRole("link", {
+            name: "View case study image: WebChat AI",
+        });
+        expect(imageLink).toHaveAttribute("href", "/projects/webchat-ai/");
+
+        const image = container.querySelector(".project-image-link img");
+        expect(image).toHaveAttribute("width");
+        expect(image).toHaveAttribute("height");
+        expect(image).toHaveAttribute("loading", "lazy");
     });
 
-    it("gives the card and modal images explicit intrinsic dimensions", () => {
-        const { container } = render(<ProjectCard project={PROJECT} />);
-
-        const cardImg = container.querySelector(".project-image img");
-        expect(cardImg).toHaveAttribute("width");
-        expect(cardImg).toHaveAttribute("height");
-        expect(cardImg).toHaveAttribute("loading", "lazy");
-
-        fireEvent.click(screen.getByRole("button", { name: "Details" }));
-        const modalImg = container.querySelector(".project-modal-image img");
-        expect(modalImg).toHaveAttribute("width");
-        expect(modalImg).toHaveAttribute("height");
-    });
-
-    it("opens the dialog with aria-modal and focuses the close button", () => {
-        const dialog = openModal();
-
-        expect(dialog).toHaveAttribute("aria-modal", "true");
-        expect(document.activeElement).toBe(
-            dialog.querySelector(".project-modal-close")
-        );
-    });
-
-    it("wraps Tab from the last focusable back to the first", () => {
-        const dialog = openModal();
-        // The trap listens on the inner .project-modal; key events on
-        // the focused element bubble up to it, like a real Tab press.
-        const modal = dialog.querySelector(".project-modal");
-        const focusables = modal.querySelectorAll(
-            "button:not([disabled]), [href]"
-        );
-        const last = focusables[focusables.length - 1];
-
-        last.focus();
-        fireEvent.keyDown(last, { key: "Tab" });
-
-        expect(document.activeElement).toBe(focusables[0]);
-    });
-
-    it("wraps Shift+Tab from the first focusable to the last", () => {
-        const dialog = openModal();
-        const modal = dialog.querySelector(".project-modal");
-        const focusables = modal.querySelectorAll(
-            "button:not([disabled]), [href]"
-        );
-        const first = focusables[0];
-        const last = focusables[focusables.length - 1];
-
-        first.focus();
-        fireEvent.keyDown(first, { key: "Tab", shiftKey: true });
-
-        expect(document.activeElement).toBe(last);
-    });
-
-    it("closes on Escape and restores focus to the Details trigger", async () => {
+    it("keeps the visible case-study label in both accessible names", () => {
         render(<ProjectCard project={PROJECT} />);
 
-        const details = screen.getByRole("button", { name: "Details" });
-        fireEvent.click(details);
-        expect(screen.getByRole("dialog")).toBeTruthy();
-
-        fireEvent.keyDown(window, { key: "Escape" });
-
-        // AnimatePresence keeps the overlay mounted until the exit
-        // animation finishes; the dialog must be gone afterwards.
-        await waitFor(() => {
-            expect(screen.queryByRole("dialog")).toBeNull();
+        const links = screen.getAllByRole("link", {
+            name: /view case study/i,
         });
-        expect(document.activeElement).toBe(details);
+        expect(links).toHaveLength(2);
+
+        for (const link of links) {
+            expect(link.getAttribute("aria-label")).toMatch(/^View case study/);
+        }
     });
 
-    it("tracks dialog expansion on the details trigger and restores the previous overflow", async () => {
-        document.body.style.overflow = "auto";
+    it("keeps GitHub and live demo as compact, safe external links", () => {
         render(<ProjectCard project={PROJECT} />);
 
-        const details = screen.getByRole("button", { name: "Details" });
-        expect(details).toHaveAttribute("aria-expanded", "false");
-        fireEvent.click(details);
-        expect(details).toHaveAttribute("aria-expanded", "true");
-        expect(document.body.style.overflow).toBe("hidden");
+        const github = screen.getByRole("link", {
+            name: "View WebChat AI source code on GitHub",
+        });
+        expect(github).toHaveAttribute("href", PROJECT.github);
+        expect(github).toHaveAttribute("target", "_blank");
+        expect(github.getAttribute("rel")).toContain("noopener");
+        expect(github.getAttribute("rel")).toContain("noreferrer");
 
-        fireEvent.keyDown(window, { key: "Escape" });
-        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-
-        expect(document.body.style.overflow).toBe("auto");
-        expect(details).toHaveAttribute("aria-expanded", "false");
-        document.body.style.overflow = "";
+        const demo = screen.getByRole("link", {
+            name: "View WebChat AI live demo",
+        });
+        expect(demo).toHaveAttribute("href", PROJECT.live);
+        expect(demo.getAttribute("rel")).toContain("noopener");
     });
 
-    it("explains the sign-in requirement for auth-gated project actions", () => {
+    it("does not render a details modal, duplicate overlay button or admin notice", () => {
         render(<ProjectCard project={{ ...PROJECT, requiresAuth: true }} />);
-        fireEvent.click(screen.getByRole("button", { name: "Details" }));
 
-        expect(
-            screen.getByText(/available to signed-in admins only/i)
-        ).toBeTruthy();
-        expect(
-            screen.getByRole("link", { name: "Sign in to the admin area" })
-        ).toHaveAttribute("href", "/admin/login");
+        expect(screen.queryByRole("button", { name: /details/i })).toBeNull();
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(screen.queryByText(/signed-in admins only/i)).toBeNull();
     });
 });
 
-describe("ProjectCard (U5 theme-consistency contracts)", () => {
-    it("replaces the hardcoded dark overlays with the --overlay token", () => {
+describe("ProjectCard (URL contract)", () => {
+    it("keeps approved HTTPS and HTTP external URLs", () => {
+        renderCard({
+            github: "http://github.com/riturajlabs/legacy-repo",
+            live: "https://demo.example.com/app",
+        });
+
+        const github = screen.getByRole("link", {
+            name: "View WebChat AI source code on GitHub",
+        });
+        expect(github).toHaveAttribute(
+            "href",
+            "http://github.com/riturajlabs/legacy-repo"
+        );
+
+        const demo = screen.getByRole("link", {
+            name: "View WebChat AI live demo",
+        });
+        expect(demo).toHaveAttribute("href", "https://demo.example.com/app");
+    });
+
+    it("keeps root-relative case-study paths and approved image URLs", () => {
+        const card = renderCard();
+        const primary = screen.getByRole("link", {
+            name: "View case study: WebChat AI",
+        });
+        expect(primary).toHaveAttribute("href", "/projects/webchat-ai/");
+        expect(card.container.querySelector(".project-image-link img"))
+            .toHaveAttribute("src", "/images/projects/webchat-ai.webp");
+        card.unmount();
+
+        const remote = renderCard({
+            image: "https://cdn.example.com/projects/webchat-ai.webp",
+        });
+        expect(remote.container.querySelector(".project-image-link img"))
+            .toHaveAttribute("src", "https://cdn.example.com/projects/webchat-ai.webp");
+        remote.unmount();
+    });
+
+    it("does not create external links for unsafe or malformed URLs", () => {
+        const unsafe = [
+            "javascript:alert(1)",
+            "data:text/html,%3Cscript%3Ealert(1)%3C%2Fscript%3E",
+            "vbscript:msgbox(1)",
+            "file:///etc/passwd",
+            "//evil.example/repo",
+            "/projects/webchat-ai/",
+            "not a url",
+            "https://",
+            "",
+            "   ",
+        ];
+
+        for (const value of unsafe) {
+            const card = renderCard({ github: value, live: value });
+
+            expect(screen.queryByRole("link", { name: /source code on GitHub/ }))
+                .toBeNull();
+            expect(screen.queryByRole("link", { name: /live demo/ })).toBeNull();
+            for (const anchor of card.container.querySelectorAll("a[href]")) {
+                expect(anchor.getAttribute("href")).toMatch(/^\/projects\/[a-z0-9-]+\/$/);
+            }
+            card.unmount();
+        }
+    });
+
+    it("does not render images or case-study links from unsafe values", () => {
+        const unsafeImages = [
+            "javascript:alert(1)",
+            "data:image/svg+xml,%3Csvg%3E%3C%2Fsvg%3E",
+            "vbscript:msgbox(1)",
+            "file:///etc/passwd",
+            "//evil.example/image.webp",
+            "/images/projects/../../etc/passwd.webp",
+            "https://",
+            "",
+        ];
+
+        for (const image of unsafeImages) {
+            const card = renderCard({ image });
+            expect(screen.queryByRole("link", { name: /case study image/ }))
+                .toBeNull();
+            expect(card.container.querySelector("img")).toBeNull();
+            card.unmount();
+        }
+
+        const badSlug = renderCard({ slug: "../bad" });
+        expect(screen.queryByRole("link", { name: /View case study/ })).toBeNull();
+        expect(screen.queryByRole("link", { name: /case study image/ })).toBeNull();
+        badSlug.unmount();
+    });
+});
+
+describe("ProjectCard (theme-consistency contracts)", () => {
+    it("uses tokenized image hint, tokens and no removed modal styles", () => {
         const css = readStyle("projects.css");
 
         expect(css).not.toMatch(/rgba\(2,\s*6,\s*23/);
+        expect(css).not.toMatch(/\.project-modal/);
+        expect(css).not.toMatch(/\.project-image-overlay/);
 
-        const imageOverlay = css.match(
-            /\.project-image-overlay\s*\{[^}]*\}/
-        )?.[0];
-        expect(imageOverlay, ".project-image-overlay rule missing").toBeTruthy();
-        expect(imageOverlay).toMatch(/background:\s*var\(--overlay\)/);
+        const hint = css.match(/\.project-image-hint\s*\{[^}]*\}/)?.[0];
+        expect(hint, ".project-image-hint rule missing").toBeTruthy();
+        expect(hint).toMatch(/background:\s*var\(--primary\)/);
 
-        const modalOverlay = css.match(
-            /\.project-modal-overlay\s*\{[^}]*\}/
-        )?.[0];
-        expect(modalOverlay, ".project-modal-overlay rule missing").toBeTruthy();
-        expect(modalOverlay).toMatch(/background:\s*var\(--overlay\)/);
+        const icon = css.match(/\.project-icon-link\s*\{[^}]*\}/)?.[0];
+        expect(icon, ".project-icon-link rule missing").toBeTruthy();
+        expect(icon).toMatch(/min-width:\s*44px/);
+
+        const image = css.match(/\.project-image-link img\s*\{[^}]*\}/)?.[0];
+        expect(image, ".project-image-link img rule missing").toBeTruthy();
+        expect(image).toMatch(/object-fit:\s*cover/);
+        expect(css).not.toMatch(/(?<![\w-])\.project-image\s*\{/);
     });
 
     it("pins card elevation to the token scale, base and hover", () => {
@@ -225,7 +241,7 @@ describe("ProjectCard (U5 theme-consistency contracts)", () => {
         expect(secondary).toMatch(/color:\s*var\(--link-hover\)/);
     });
 
-    it("defines --secondary-text in both theme token blocks (D4)", () => {
+    it("defines --secondary-text in both theme token blocks", () => {
         const vars = readStyle("variables.css");
         const lightStart = vars.indexOf('[data-theme="light"]');
         expect(lightStart).toBeGreaterThan(-1);
@@ -235,25 +251,5 @@ describe("ProjectCard (U5 theme-consistency contracts)", () => {
 
         expect(darkBlock).toMatch(/--secondary-text:\s*#A78BFA/);
         expect(lightBlock).toMatch(/--secondary-text:\s*#6D28D9/);
-    });
-
-    it("paints the modal category chip with the secondary-text token", () => {
-        const css = readStyle("projects.css");
-        const rule = css.match(/\.project-modal-category\s*\{[^}]*\}/)?.[0];
-
-        expect(rule, ".project-modal-category rule missing").toBeTruthy();
-        expect(rule).toMatch(/color:\s*var\(--secondary-text\)/);
-    });
-
-    it("keeps the modal close and sign-in controls at ≥44px", () => {
-        const css = readStyle("projects.css");
-        const closeRule = css.match(/\.project-modal-close\s*\{[^}]*\}/)?.[0];
-        const authRule = css.match(/\.project-auth-notice a\s*\{[^}]*\}/)?.[0];
-
-        expect(closeRule, ".project-modal-close rule missing").toBeTruthy();
-        expect(closeRule).toMatch(/width:\s*44px/);
-        expect(closeRule).toMatch(/height:\s*44px/);
-        expect(authRule, ".project-auth-notice a rule missing").toBeTruthy();
-        expect(authRule).toMatch(/min-height:\s*44px/);
     });
 });

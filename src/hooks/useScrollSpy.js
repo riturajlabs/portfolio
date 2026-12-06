@@ -20,11 +20,12 @@ function getRootMargin() {
 //   - tall sections that can never show 50% of their height,
 //   - sections that are lazy-loaded after the hook mounts,
 //   - hash navigation and manual link clicks.
-export default function useScrollSpy(initialId = "") {
+export default function useScrollSpy(initialId = "", observedSectionIds = []) {
     const [activeId, setActiveIdState] = useState(initialId);
     const observerRef = useRef(null);
     const sectionIdsRef = useRef(new Set());
     const currentIdRef = useRef(initialId);
+    const observedIdsKey = observedSectionIds.join(",");
 
     const setActiveId = useCallback((id) => {
         if (!id || id === currentIdRef.current) return;
@@ -67,16 +68,23 @@ export default function useScrollSpy(initialId = "") {
     }, [setActiveId]);
 
     useEffect(() => {
+        const watchedIds = observedIdsKey
+            ? new Set(observedIdsKey.split(","))
+            : null;
+        const isWatched = (id) => !watchedIds || watchedIds.has(id);
+
         const observeSections = () => {
             document
                 .querySelectorAll("section[id]")
                 .forEach((section) => {
                     const id = section.id;
-                    if (sectionIdsRef.current.has(id)) return;
+                    if (!isWatched(id) || sectionIdsRef.current.has(id)) return;
                     sectionIdsRef.current.add(id);
                     observerRef.current?.observe(section);
                 });
         };
+
+        sectionIdsRef.current = new Set();
 
         buildObserver();
         observeSections();
@@ -110,12 +118,18 @@ export default function useScrollSpy(initialId = "") {
         // Keep the spy in sync with direct hash navigation / link clicks.
         const onHashChange = () => {
             const id = window.location.hash.replace("#", "");
-            if (id && sectionIdsRef.current.has(id)) setActiveId(id);
+            if (id && isWatched(id) && document.getElementById(id)) {
+                setActiveId(id);
+            }
         };
         window.addEventListener("hashchange", onHashChange);
 
         const initialHash = window.location.hash.replace("#", "");
-        if (initialHash && document.getElementById(initialHash)) {
+        if (
+            initialHash &&
+            isWatched(initialHash) &&
+            document.getElementById(initialHash)
+        ) {
             setActiveId(initialHash);
         }
 
@@ -124,8 +138,9 @@ export default function useScrollSpy(initialId = "") {
             mutationObserver.disconnect();
             window.removeEventListener("resize", onResize);
             window.removeEventListener("hashchange", onHashChange);
+            sectionIdsRef.current.clear();
         };
-    }, [buildObserver, setActiveId]);
+    }, [buildObserver, observedIdsKey, setActiveId]);
 
     return [activeId, setActiveId];
 }

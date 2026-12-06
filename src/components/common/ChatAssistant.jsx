@@ -7,15 +7,17 @@ import {
     FaCommentDots,
     FaCheck,
     FaCopy,
-    FaThumbsUp,
-    FaThumbsDown,
     FaRedo,
     FaStop,
     FaPlus,
     FaBookOpen,
 } from "react-icons/fa";
 
-import { describeChatError, streamChat } from "../../lib/chatClient";
+import { ChatRequestError, describeChatError, streamChat } from "../../lib/chatClient";
+import {
+    CHAT_BACKEND_BASE_URL,
+    CHAT_BACKEND_BASE_URL_ERROR,
+} from "../../lib/backendBaseUrl";
 import Skeleton from "./Skeleton";
 // 🚀 Lazy-load the entire markdown stack — react-markdown + remark-gfm +
 // micromark together are ~80 KB. Loading them in a single dynamic import
@@ -76,8 +78,8 @@ const CHAT_OPENED_KEY = "portfolio-chat-opened";
 // For local dev, set `VITE_BACKEND_URL=http://localhost:8000` in `.env`
 // to bypass the rewrite and hit FastAPI directly (auth is skipped when
 // `ENV=development`).
-const CHAT_BASE_URL = import.meta.env.VITE_BACKEND_URL
-    ? `${import.meta.env.VITE_BACKEND_URL.replace(/\/$/, "")}/chat`
+const CHAT_BASE_URL = CHAT_BACKEND_BASE_URL
+    ? `${CHAT_BACKEND_BASE_URL}/chat`
     : "/api/chat";
 
 const GREETING_TEXT =
@@ -97,12 +99,9 @@ const FIRST_RUN_PROMPTS = [
 // ==========================================
 const generateId = () => `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
 
-const TypingIndicator = () => (
-    <div className="chat-bubble ai-msg typing-indicator-container" aria-label="Loading response">
-        <Skeleton className="chat-typing-skeleton" />
-        <Skeleton className="chat-typing-skeleton chat-typing-skeleton-short" />
-    </div>
-);
+// Cache answers against both the question and the context used to answer it.
+const buildCacheKey = (text, history = []) =>
+    `${JSON.stringify(history)}::${text.trim().toLowerCase()}`;
 
 // Restore a persisted conversation if it is well-formed; otherwise start fresh.
 const loadInitialMessages = () => {
@@ -110,17 +109,23 @@ const loadInitialMessages = () => {
         const raw = sessionStorage.getItem(CHAT_STORAGE_KEY);
         if (raw) {
             const parsed = JSON.parse(raw);
-            if (
-                Array.isArray(parsed) &&
-                parsed.length > 0 &&
-                parsed.every(
-                    (m) =>
-                        m &&
-                        (m.role === "ai" || m.role === "user") &&
-                        typeof m.text === "string"
-                )
-            ) {
-                return parsed;
+            if (Array.isArray(parsed) && parsed.length > 0) {
+                const seen = new Set();
+                const valid = parsed.filter((m) => {
+                    if (
+                        !m ||
+                        (m.role !== "ai" && m.role !== "user") ||
+                        typeof m.text !== "string" ||
+                        typeof m.id !== "string" ||
+                        !m.id.trim() ||
+                        seen.has(m.id)
+                    ) {
+                        return false;
+                    }
+                    seen.add(m.id);
+                    return true;
+                });
+                if (valid.length) return valid;
             }
         }
     } catch {
@@ -216,7 +221,6 @@ function ChatAssistant({
     const [activeModelName, setActiveModelName] = useState("AI Auto-Failover");
     const [messages, setMessages] = useState(loadInitialMessages);
     const [copiedId, setCopiedId] = useState("");
-    const [feedback, setFeedback] = useState({});
     const [hasOpened, setHasOpened] = useState(() => {
         try {
             return localStorage.getItem(CHAT_OPENED_KEY) === "true";
@@ -239,6 +243,7 @@ function ChatAssistant({
     const unmountedRef = useRef(false);
     const prevOpenRef = useRef(false);
     const copyTimeoutRef = useRef(null);
+    const cacheTimeoutRef = useRef(null);
     // Mirror messages into a ref so handleSend sees the LATEST state,
     // not the closure-captured stale value (handleSend is memoized).
     const messagesRef = useRef(messages);
@@ -376,6 +381,7 @@ function ChatAssistant({
             unmountedRef.current = true;
             abortControllerRef.current?.abort();
             clearTimeout(copyTimeoutRef.current);
+            clearTimeout(cacheTimeoutRef.current);
         };
     }, []);
 
@@ -451,13 +457,6 @@ function ChatAssistant({
         }
     };
 
-    const toggleFeedback = (id, type) => {
-        setFeedback((prev) => ({
-            ...prev,
-            [id]: prev[id] === type ? "" : type,
-        }));
-    };
-
     // ⏹️ Stop generating — aborts the in-flight request, keeping partial text.
     const handleStop = () => {
         stopRequestedRef.current = true;
@@ -472,9 +471,10 @@ function ChatAssistant({
         } catch {
             // ignore
         }
+        clearTimeout(cacheTimeoutRef.current);
         chatCache.current = new Map();
         setMessages([{ id: generateId(), role: "ai", text: GREETING_TEXT }]);
-        setFeedback({});
+        setActiveModelName("AI Auto-Failover");
         setCopiedId("");
         inputRef.current?.focus();
     };
@@ -536,6 +536,12 @@ function ChatAssistant({
         // VITE_BACKEND_URL points straight at FastAPI where ENV=development
         // skips auth.
         try {
+            if (CHAT_BACKEND_BASE_URL_ERROR) {
+                throw new ChatRequestError(CHAT_BACKEND_BASE_URL_ERROR, {
+                    retryable: false,
+                });
+            }
+
             await streamChat({
                 baseUrl: CHAT_BASE_URL,
                 body: { message: userText, history },
@@ -599,28 +605,32 @@ function ChatAssistant({
         const userMessageText = typeof textOverride === 'string' ? textOverride : input;
         if (!userMessageText.trim() || isLoading) return;
 
-        const normalizedQuery = userMessageText.trim().toLowerCase();
         const userMessage = { id: generateId(), role: "user", text: userMessageText.trim() };
 
         // Snapshot history BEFORE we append the current message — the
         // current question is sent in `message`, the prior conversation
         // is what goes in `history`.
         const history = buildHistory(messagesRef.current);
+        const cacheKey = buildCacheKey(userMessageText, history);
 
         setMessages(prev => [...prev, userMessage]);
         messagesRef.current = [...messagesRef.current, userMessage];
         setInput("");
         setIsLoading(true);
 
-        // Serve from cache if available
-        if (chatCache.current.has(normalizedQuery)) {
-            setTimeout(() => {
+        // Serve from cache if the same question was asked in the same context.
+        if (chatCache.current.has(cacheKey)) {
+            const cachedAnswer = chatCache.current.get(cacheKey);
+            clearTimeout(cacheTimeoutRef.current);
+            cacheTimeoutRef.current = setTimeout(() => {
+                if (unmountedRef.current) return;
                 setMessages(prev => [...prev, {
                     id: generateId(),
                     role: "ai",
-                    text: chatCache.current.get(normalizedQuery),
+                    text: cachedAnswer,
                 }]);
                 setIsLoading(false);
+                cacheTimeoutRef.current = null;
             }, 400);
             return;
         }
@@ -635,7 +645,7 @@ function ChatAssistant({
             userText: userMessageText.trim(),
             history,
             aiMessageId,
-            normalizedQuery,
+            normalizedQuery: cacheKey,
         });
     }, [input, isLoading, runChatRequest]);
 
@@ -670,7 +680,7 @@ function ChatAssistant({
             userText: userText.trim(),
             history,
             aiMessageId,
-            normalizedQuery: userText.trim().toLowerCase(),
+            normalizedQuery: buildCacheKey(userText, history),
         });
     }, [isLoading, runChatRequest]);
 
@@ -859,29 +869,12 @@ function ChatAssistant({
                                                             >
                                                                 {copiedId === msg.id ? <FaCheck /> : <FaCopy />}
                                                             </button>
-                                                            <button
-                                                                type="button"
-                                                                className={`chat-action ${feedback[msg.id] === "up" ? "active" : ""}`}
-                                                                onClick={() => toggleFeedback(msg.id, "up")}
-                                                                aria-label="Good response"
-                                                                title="Helpful"
-                                                            >
-                                                                <FaThumbsUp />
-                                                            </button>
-                                                            <button
-                                                                type="button"
-                                                                className={`chat-action ${feedback[msg.id] === "down" ? "active" : ""}`}
-                                                                onClick={() => toggleFeedback(msg.id, "down")}
-                                                                aria-label="Bad response"
-                                                                title="Not helpful"
-                                                            >
-                                                                <FaThumbsDown />
-                                                            </button>
                                                             {prevUserText && (
                                                                 <button
                                                                     type="button"
                                                                     className="chat-action"
-                                                                    onClick={() => handleSend(prevUserText)}
+                                                                    onClick={() => handleRetry(msg.id)}
+                                                                    disabled={isLoading}
                                                                     aria-label="Regenerate response"
                                                                     title="Regenerate response"
                                                                 >
@@ -927,7 +920,6 @@ function ChatAssistant({
                                     </motion.div>
                                 )}
 
-                                {isLoading && <TypingIndicator />}
                                 <div ref={messagesEndRef} />
                             </div>
 
@@ -947,6 +939,7 @@ function ChatAssistant({
                             {isLoading && (
                                 <div className="chat-stream-status">
                                     <span className="chat-searching-hint">
+                                        <Skeleton className="chat-typing-skeleton" />
                                         <Skeleton className="chat-skeleton-line" />
                                         {retryNotice
                                             ? retryNotice

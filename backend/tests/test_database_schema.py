@@ -236,8 +236,8 @@ async def test_alembic_revision_is_applied(engine: AsyncEngine) -> None:
     assert [row[0] for row in rows] == [expected_head()]
 
 
-def test_expected_head_includes_the_case_study_migration() -> None:
-    assert expected_head() == "0005_project_case_study"
+def test_expected_head_includes_the_project_image_slug_migration() -> None:
+    assert expected_head() == "0006_project_image_slug"
 
 
 @pytest.mark.parametrize("table", EXPECTED_TABLES)

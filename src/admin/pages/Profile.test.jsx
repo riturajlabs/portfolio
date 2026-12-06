@@ -71,6 +71,13 @@ async function openBasics(user) {
   return screen.findByLabelText("Upload resume");
 }
 
+async function replaceField(user, label, value) {
+  const field = await screen.findByLabelText(label);
+  await user.click(field);
+  await user.clear(field);
+  await user.paste(value);
+}
+
 beforeEach(() => {
   vi.resetAllMocks();
   get.mockResolvedValue(PROFILE);
@@ -180,4 +187,94 @@ it("rejects an obviously non-PDF file before calling the API", async () => {
 
   expect(uploadResume).not.toHaveBeenCalled();
   expect((await screen.findAllByText("Choose a PDF file.")).length).toBeGreaterThan(0);
+});
+
+it("saves canonical resume, social and SEO URLs", async () => {
+  const user = userEvent.setup();
+
+  renderProfile();
+  await openBasics(user);
+  await replaceField(user, /Resume path/, "HTTPS://EXAMPLE.com/resume.pdf");
+
+  await user.click(await screen.findByRole("button", { name: /Social/ }));
+  await replaceField(user, "GitHub URL", "HTTPS://GITHUB.EXAMPLE");
+
+  await user.click(await screen.findByRole("button", { name: /Search engine/ }));
+  await replaceField(user, "Image", "HTTPS://MEDIA.EXAMPLE/og.webp");
+
+  await user.click(screen.getByRole("button", { name: "Save profile" }));
+
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+  expect(put.mock.calls[0][0]).toBe("/profile");
+  expect(put.mock.calls[0][1]).toMatchObject({
+    resume: "https://example.com/resume.pdf",
+    social: { github: "https://github.example/", linkedin: "", email: "" },
+    seo: { image: "https://media.example/og.webp" },
+  });
+});
+
+it("does not save an invalid resume URL", async () => {
+  const user = userEvent.setup();
+
+  renderProfile();
+  await openBasics(user);
+  await replaceField(user, /Resume path/, "//evil.test/resume.pdf");
+
+  await user.click(screen.getByRole("button", { name: "Save profile" }));
+
+  expect(put).not.toHaveBeenCalled();
+  expect(
+    (await screen.findAllByText("Must be an absolute path (start with /) or an http(s) URL."))
+      .length
+  ).toBeGreaterThan(0);
+});
+
+it("serializes bare # social and SEO URLs to backend empty values", async () => {
+  const user = userEvent.setup();
+
+  renderProfile();
+  await openBasics(user);
+  await user.click(await screen.findByRole("button", { name: /Social/ }));
+  await replaceField(user, "GitHub URL", "#");
+  await user.click(await screen.findByRole("button", { name: /Search engine/ }));
+  await replaceField(user, "Image", "#");
+  await user.click(screen.getByRole("button", { name: "Save profile" }));
+
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+  const body = put.mock.calls[0][1];
+  expect(body).toMatchObject({
+    social: { github: "", linkedin: "", email: "" },
+    seo: { image: "" },
+  });
+  expect(JSON.stringify(body)).not.toContain("#");
+});
+
+it("does not save an invalid social URL", async () => {
+  const user = userEvent.setup();
+
+  renderProfile();
+  await user.click(await screen.findByRole("button", { name: /Social/ }));
+  await replaceField(user, "GitHub URL", "example.com");
+  await user.click(screen.getByRole("button", { name: "Save profile" }));
+
+  expect(put).not.toHaveBeenCalled();
+  expect(
+    (await screen.findAllByText("Must be a full http(s) URL.")).length
+  ).toBeGreaterThan(0);
+});
+
+it.each([
+  ["null", null],
+  ["numeric", 42],
+])("blocks save when the stored resume is %s", async (_label, resume) => {
+  const user = userEvent.setup();
+  get.mockResolvedValue({ ...PROFILE, resume });
+
+  renderProfile();
+  await user.click(await screen.findByRole("button", { name: "Save profile" }));
+
+  expect(put).not.toHaveBeenCalled();
+  expect(
+    (await screen.findAllByText("Resume path is required.")).length
+  ).toBeGreaterThan(0);
 });

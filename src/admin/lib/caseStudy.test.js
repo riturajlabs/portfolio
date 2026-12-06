@@ -292,7 +292,10 @@ describe("draft initialization", () => {
     expect(draft.rowIds.gallery).toHaveLength(1);
     expect(draft.rowIds.links).toHaveLength(1);
     expect(new Set(ids).size).toBe(11);
-    expect(draft.value).toEqual(loaded);
+    expect(draft.value).toEqual({
+      ...loaded,
+      links: [{ ...loaded.links[0], url: "https://example.com/" }],
+    });
     expect(draft.value).not.toHaveProperty("rowIds");
   });
 
@@ -993,6 +996,112 @@ describe("case-study payload truth table", () => {
       problems: [],
       errors: {},
     });
+  });
+
+  it("blocks a bare # case-study link before any payload is built", () => {
+    const draft = {
+      ...initCaseStudyDraft(null),
+      mode: "structured",
+      value: validCaseStudy({
+        links: [{ label: "Demo", url: "#", kind: "demo" }],
+      }),
+      touched: true,
+    };
+
+    const payload = buildCaseStudyPayload({ draft, isEditing: false });
+
+    expect(payload.ok).toBe(false);
+    expect(payload.include).toBe(false);
+    expect(payload.errors["case_study.links.0.url"]).toMatch(/absolute http\(s\) URL/);
+  });
+
+  it.each([
+    ["bare #", "#", ""],
+    ["empty string", "", ""],
+    ["null", null, null],
+    [
+      "valid external URL",
+      "HTTPS://EXAMPLE.COM/evidence",
+      "https://example.com/evidence",
+    ],
+  ])("normalizes optional evidence URL (%s) before serialization", (_label, url, expected) => {
+    const draft = {
+      ...initCaseStudyDraft(null),
+      mode: "structured",
+      value: validCaseStudy({
+        outcomes: [
+          {
+            kind: "qualitative",
+            statement: "Launched the pilot.",
+            evidence: {
+              status: "reported",
+              source: "Launch log",
+              url,
+            },
+          },
+        ],
+      }),
+      touched: true,
+    };
+
+    const payload = buildCaseStudyPayload({ draft, isEditing: false });
+
+    expect(payload.ok).toBe(true);
+    expect(payload.value.outcomes[0].evidence.url).toBe(expected);
+  });
+
+  it("rejects malformed non-empty optional evidence URLs", () => {
+    const draft = {
+      ...initCaseStudyDraft(null),
+      mode: "structured",
+      value: validCaseStudy({
+        outcomes: [
+          {
+            kind: "qualitative",
+            statement: "Launched the pilot.",
+            evidence: {
+              status: "reported",
+              source: "Launch log",
+              url: "javascript:alert(1)",
+            },
+          },
+        ],
+      }),
+      touched: true,
+    };
+
+    const payload = buildCaseStudyPayload({ draft, isEditing: false });
+
+    expect(payload.ok).toBe(false);
+    expect(payload.errors["case_study.outcomes.0.evidence.url"]).toMatch(
+      /absolute http\(s\) URL/
+    );
+  });
+
+  it("normalizes bare # evidence URLs in raw mode before validation and serialization", () => {
+    const draft = setCaseStudyRawText(
+      initCaseStudyDraft(null),
+      JSON.stringify(
+        validCaseStudy({
+          outcomes: [
+            {
+              kind: "qualitative",
+              statement: "Launched the pilot.",
+              evidence: {
+                status: "reported",
+                source: "Launch log",
+                url: "#",
+              },
+            },
+          ],
+        })
+      )
+    );
+
+    expect(draft.rawProblems).toEqual([]);
+    const payload = buildCaseStudyPayload({ draft, isEditing: false });
+    expect(payload.ok).toBe(true);
+    expect(payload.value.outcomes[0].evidence.url).toBe("");
   });
 
   it("blocks an empty structured document on create", () => {

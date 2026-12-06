@@ -3,15 +3,20 @@
 // feedback — never as the only gate (docs/SECURITY.md §6). Inline these in the
 // admin forms so a save is never attempted with a rule the server would reject.
 
-export const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-export const SLUG_MAX_LENGTH = 80;
-export const IMAGE_RE = /^\/images\/projects\/[a-z0-9-]+\.webp$/;
-// An image stored in object storage: the absolute public URL
-// `POST /api/admin/uploads` returns. Mirrors `IMAGE_URL_PATTERN` in
-// `backend/app/schemas/admin_content.py` — http(s) only, no whitespace, quote or
-// angle bracket, because the value becomes an `<img src>`.
-export const IMAGE_URL_RE = /^https?:\/\/[^\s"'<>]+$/;
-export const HTTP_URL_RE = /^https?:\/\/.+/;
+import {
+  PROJECT_SLUG_MAX_LENGTH,
+  isExternalUrl,
+  isProjectSlug,
+  normalizeExternalUrl,
+  normalizeImageUrl,
+} from "../../lib/urlContract.js";
+
+export const SLUG_MAX_LENGTH = PROJECT_SLUG_MAX_LENGTH;
+
+function trimmedValue(value) {
+  return typeof value === "string" ? value.trim() : value;
+}
+
 
 export function normalizeFieldPath(path) {
   if (typeof path !== "string") return "";
@@ -24,13 +29,13 @@ export function normalizeFieldPath(path) {
 }
 
 export function isRemoteImage(value) {
-  return typeof value === "string" && IMAGE_URL_RE.test(value);
+  return isExternalUrl(trimmedValue(value));
 }
 
 export function validateSlug(value) {
   if (!value) return "Slug is required.";
   if (value.length > SLUG_MAX_LENGTH) return `Slug must be ${SLUG_MAX_LENGTH} characters or fewer.`;
-  if (!SLUG_RE.test(value)) {
+  if (!isProjectSlug(value)) {
     return "Only lowercase letters, digits and single hyphens between words are allowed.";
   }
   return null;
@@ -38,7 +43,7 @@ export function validateSlug(value) {
 
 export function validateImagePath(value) {
   if (!value) return "Image is required.";
-  if (IMAGE_RE.test(value) || IMAGE_URL_RE.test(value)) return null;
+  if (normalizeImageUrl(trimmedValue(value)) !== null) return null;
   return "Upload an image, or use a path like /images/projects/your-project.webp";
 }
 
@@ -51,9 +56,72 @@ export function validateImageDimensions(number) {
 }
 
 export function validateUrl(value) {
-  if (!value) return null;
-  if (!HTTP_URL_RE.test(value)) return "Must be a full http(s) URL.";
-  return null;
+  const trimmed = trimmedValue(value);
+  if (trimmed === null || trimmed === undefined || trimmed === "") return null;
+  if (trimmed === "#") {
+    return "Bare # is not a URL. Leave this field empty for no link.";
+  }
+  return normalizeExternalUrl(trimmed) !== null ? null : "Must be a full http(s) URL.";
+}
+
+export function normalizeUrlValue(value) {
+  const trimmed = trimmedValue(value);
+  if (trimmed === null || trimmed === undefined) return trimmed;
+  if (trimmed === "#") return "";
+  return normalizeExternalUrl(trimmed) ?? trimmed;
+}
+
+export function normalizeImageValue(value) {
+  const trimmed = trimmedValue(value);
+  return normalizeImageUrl(trimmed) ?? trimmed;
+}
+
+export function normalizeCaseStudyUrls(value) {
+  if (value === null || typeof value !== "object") return value;
+  const next = { ...value };
+
+  if (value.architecture && typeof value.architecture === "object") {
+    next.architecture = { ...value.architecture };
+    if (value.architecture.diagram && typeof value.architecture.diagram === "object") {
+      next.architecture.diagram = {
+        ...value.architecture.diagram,
+        src: normalizeImageValue(value.architecture.diagram.src),
+      };
+    }
+  }
+
+  if (Array.isArray(value.outcomes)) {
+    next.outcomes = value.outcomes.map((outcome) => {
+      if (!outcome || typeof outcome !== "object" || !outcome.evidence || typeof outcome.evidence !== "object") {
+        return outcome;
+      }
+      return {
+        ...outcome,
+        evidence: {
+          ...outcome.evidence,
+          ...("url" in outcome.evidence ? { url: normalizeUrlValue(outcome.evidence.url) } : {}),
+        },
+      };
+    });
+  }
+
+  if (Array.isArray(value.gallery)) {
+    next.gallery = value.gallery.map((image) =>
+      image && typeof image === "object" && "src" in image
+        ? { ...image, src: normalizeImageValue(image.src) }
+        : image
+    );
+  }
+
+  if (Array.isArray(value.links)) {
+    next.links = value.links.map((link) =>
+      link && typeof link === "object" && "url" in link
+        ? { ...link, url: normalizeUrlValue(link.url) }
+        : link
+    );
+  }
+
+  return next;
 }
 
 /**

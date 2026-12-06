@@ -61,15 +61,15 @@ Vercel
 ├── dist/                         static output (1 SPA + 5 project pages + 4 discovery files)
 ├── admin.html                    separate admin SPA entry
 ├── middleware.js                 edge; injects X-API-Key for /api/chat/*
-│                                 (contact/github are public — SECURITY.md §2.5)
+│                                 (contact uses signed edge identity in production)
 └── vercel.json rewrites          /api/chat*, /health, /ready -> portfolio-lxdx.onrender.com
                                   /api/admin*, /api/contact, /api/github
                                                              -> portfolio-api-j7xc.onrender.com (TARGET)
                                   (no /api/content or /api/projects rewrite)
 
 Browser
-└── one route "/" + 7 in-page anchors
-    ├── src/data/*.js             all content, hardcoded
+└── one route "/" + 5 navbar anchors / 7 section ids
+    ├── src/generated/content.js  build-time CMS snapshot (fail-closed)
     ├── src/lib/projectPages.js   single source of project SEO
     └── ChatAssistant             SSE, sessionStorage
 
@@ -85,8 +85,8 @@ Render: portfolio-lxdx  (Python 3.11.9 / FastAPI / ai_service)
 ├── POST /chat, /chat/stream      X-API-Key required; Groq + Gemini
 ├── GET  /, /health, /ready       liveness + ChromaDB readiness
 └── knowledge_base.json           hand-maintained -> ChromaDB (DRIFTED: 4 of 5 projects)
-    (legacy /api/github + /api/contact routes remain in the code but are no
-     longer reached — vercel.json routes those paths to portfolio-api, TARGET)
+    (the legacy /api/github + /api/contact routes were removed from ai_service;
+     vercel.json routes those paths to the backend portfolio-api)
 ```
 
 ## 3.1 CURRENT Frontend Layers
@@ -95,7 +95,7 @@ Render: portfolio-lxdx  (Python 3.11.9 / FastAPI / ai_service)
 |---|---|---|
 | Entry | `src/main.jsx` | `HelmetProvider` → `ThemeProvider` → `App` |
 | Shell | `src/App.jsx` | `SEO`, `ScrollToTop`, `ScrollProgress`, `Navbar`, `Home`, `Footer`, lazy `ChatAssistant`, `SpeedInsights` |
-| Page | `src/pages/Home.jsx` | Eager: Hero, About, Skills. Lazy: Projects, GithubStats, Certifications, Blog, Contact |
+| Page | `src/pages/Home.jsx` | Eager: Hero, About, Skills. Lazy: Projects, GithubStats, Certifications, Contact |
 | Sections | `src/components/sections/` | One component per homepage section; each owns its CSS |
 | Layout | `src/components/layout/` | Navbar, Footer, ThemeToggle |
 | Common | `src/components/common/` | Button, SectionTitle, SocialLinks, ProjectCard, SEO, Loader, ScrollProgress, ScrollToTop, ChatAssistant |
@@ -104,7 +104,7 @@ Render: portfolio-lxdx  (Python 3.11.9 / FastAPI / ai_service)
 | Hooks | `src/hooks/` | `useTheme`, `useScrollSpy`, `useGithub` |
 | Services | `src/services/` | `emailService` (fetch), `githubService` (fetch + fallback) |
 | Lib | `src/lib/projectPages.js` | The single authority for project-page SEO |
-| Data | `src/data/` | All hardcoded content |
+| Data | `src/data/` | Legacy migration source; public runtime uses `src/generated/content.js` via `src/lib/publicContent.js` |
 | Styles | `src/styles/` | 17 hand-rolled CSS files + CSS custom properties |
 
 ## 3.2 CURRENT Data Flow
@@ -136,13 +136,13 @@ flowchart TD
 
     subgraph Vercel["Vercel — riturajlabs.vercel.app"]
         direction TB
-        MW["middleware.js<br/>edge: X-API-Key injection<br/>/api/chat/*, /api/contact"]
+        MW["middleware.js<br/>edge: X-API-Key injection<br/>/api/chat/* only"]
         CDN["Static output (unchanged)<br/>dist/ SPA + 5 project pages<br/>+ sitemap.xml, sitemap-images.xml,<br/>robots.txt, llms.txt"]
     end
 
     subgraph SPA["Public SPA — React 19 + Vite (unchanged components)"]
         direction TB
-        UI["Hero About Skills Projects<br/>GithubStats Certifications Blog Contact"]
+        UI["Hero About Skills Projects<br/>GithubStats Certifications Contact"]
         CTX["ContentContext (new)<br/>useContent()"]
         SVC["contentService.js (new)<br/>GET /api/content"]
         FB["fallbackSnapshot.js (new)<br/>generated from src/data at build time"]
@@ -665,10 +665,11 @@ tripwire lying about intent).
 ## 6.1 CURRENT
 
 ```text
-Hardcoded JS  →  Components
-src/data/projects.js ──► ProjectCard.jsx ──► DOM
-src/data/profile.js  ──► Hero / Navbar / Footer
-src/data/skills.js   ──► Skills.jsx
+Generated CMS snapshot → publicContent adapter → Components
+src/generated/content.js ──► ProjectCard.jsx ──► DOM
+src/generated/content.js ──► Hero / Navbar / Footer
+src/generated/content.js ──► Skills.jsx
+(profileImage remains a code import in publicContent.js)
 ```
 
 ## 6.2 TARGET
@@ -694,9 +695,10 @@ const { projects, status } = useContent();
 {projects.map((project, index) => ( ... <ProjectCard project={project} /> ... ))}
 ```
 
-`ProjectCard`'s `propTypes` shape is unchanged, so its behaviour, modal,
-accessibility and animations are untouched. **That is the whole point of the
-design: the data source moves, the UI does not.**
+`ProjectCard`'s `propTypes` shape is unchanged, so the data-source move does
+not reintroduce a dialog: cards render a linked image and a primary
+“View case study” link. Focus-trap requirements apply to real dialogs only
+(chat, mobile navigation and admin dialogs).
 
 ## 6.3 Loading and error UX
 
@@ -730,8 +732,7 @@ monitoring.
    ├─ Certifications CRUD
    ├─ Education     CRUD
    ├─ Profile       edit
-   ├─ Social links  CRUD
-   └─ Blog          CRUD
+    └─ Social links  CRUD
              │
              ▼
       POST /api/admin/auth/logout  →  session revoked, cookie cleared
@@ -898,12 +899,12 @@ INTERNET
    │      ├── static assets  (immutable cache, no secrets)
    │      │
    │      ├── middleware.js  X-API-Key injection
-   │      │      └── /api/chat/*   (contact/github are public)
+   │      │      └── /api/chat/*   (contact has a separate signed identity)
    │      │
    │      └── explicit rewrites (destination per path; no `/api/*` wildcard)
    │             ├── /api/chat/*     -> portfolio-lxdx; X-API-Key REQUIRED
    │             ├── /api/admin/*    -> portfolio-api; session cookie REQUIRED
-   │             ├── /api/contact    -> portfolio-api; rate limited; X-API-Key NOT verified
+   │             ├── /api/contact    -> portfolio-api; signed identity in strict production
    │             └── /api/github     -> portfolio-api; public, cached
    │
    ├── portfolio-lxdx (ai_service) ── X-API-Key, signed client-IP, rate limits
@@ -948,11 +949,11 @@ independently revertible; Phase 7 reverts with a single `git checkout`.
 
 | Not doing | Why |
 |---|---|
-| Redesigning the public UI | No requirement asks for it. `PRODUCT_REQUIREMENTS.md` §5. |
+| Redesigning the public UI | Superseded by ADR-018 (`ARCHITECTURE.md:590-619`) and `PORTFOLIO_UPGRADE.md`; the migration-era freeze no longer applies. |
 | Adding a router to the public SPA | One route. ADR-010 scopes `react-router-dom` to the admin entry only. |
 | SSR framework | ADR-001. |
 | Request-time database rendering of the public site | ADR-001, ADR-017. |
-| Deleting `src/data/*.js` | It is the build fallback. Removal is a separate approved cleanup after Phase 12. |
+| Deleting `src/data/*.js` | It is the legacy migration source, not a runtime/build fallback. Removal is a separate approved cleanup after Phase 12. |
 | Blog reading route, `blog_post` table, blog admin UI | No post exists. `DATABASE.md` §9. All three arrive together, or none. |
 | Draft / archived states | ADR-016. `status` + `indexable` cover it. |
 | Automated rebuild on content write | ADR-017. |
@@ -1017,7 +1018,7 @@ Publishing:
 Admin save → database → explicit rebuild → deployment
 
 Blog:
-Deferred
+Removed from public site; static placeholders unrendered; route deferred
 
 Deployment:
 Vercel + backend hosting + managed PostgreSQL
@@ -1125,10 +1126,10 @@ the change from Phase 0 is auditable rather than invisible.
 | 9 | Session cookie | **`HttpOnly; Secure; SameSite=Strict; Path=/`.** 12 h idle / 7 d absolute. Logout revokes immediately. No token in `localStorage`. | — | `API.md` §6.1 |
 | 10 | Static assets | **Committed to `public/`**, plus one narrow exception: a project cover image may be uploaded to a `public_read` object-storage bucket (`POST /api/admin/uploads`, ADR-012 update). No media table. | — | ADR-012, `DATABASE.md` §10 |
 | 11 | Page generation | **`generate-project-pages.mjs` and `generate-seo-discovery.mjs` retained, unmodified in behaviour.** Only their data source changes. | — | ADR-004 |
-| 12 | Build data source | **Build-time `GET /api/content`, with committed `fallbackSnapshot.js` as a last-resort dev fallback.** Never hand-edited after Phase 7. | — | ADR-003, §17.0.2 |
+| 12 | Build data source | **Build-time `GET /api/content`, written to `src/generated/content.js`; the build fails closed with no stale fallback.** Never hand-edited after Phase 7. | — | ADR-003, §17.0.2 |
 | 13 | AI knowledge base | **`ai_service` ingests from `GET /api/content`.** `knowledge_base.json` is a parity fallback, deleted only after verification. | Manual `knowledge_base.json` as source | ADR-006, §17.0.3 |
-| 14 | Blog | **Static placeholders only.** No table, no route, no admin UI, no sitemap entries. | `blog_post` table + CRUD + `/blog/:slug` | `DATABASE.md` §9 |
-| 15 | Source of truth | **PostgreSQL after cutover.** `src/data/*.js` becomes a generated fallback; a developer never edits both. | Two editable sources | §17.0.2 |
+| 14 | Blog | **Removed from the public site.** Static placeholders remain unrendered; no table, no route, no admin UI, no sitemap entries. | `blog_post` table + CRUD + `/blog/:slug` | `DATABASE.md` §9 |
+| 15 | Source of truth | **PostgreSQL after cutover.** `src/generated/content.js` is the build-time snapshot; `src/data/*.js` is legacy, not a fallback. | Two editable sources | §17.0.2 |
 | 16 | Deployment | **Vercel (frontend) · backend hosting (`backend/`) · Render (`ai_service/`) · managed PostgreSQL.** 13 steps, `DEPLOYMENT.md` §6. | — | `DEPLOYMENT.md` |
 | 17 | Publishing | **No draft/publish workflow.** `status ∈ (published, hidden)` + independent `indexable`. An admin save goes to the database immediately; it goes live only after an explicit rebuild triggered by the admin's "Rebuild site" button. | `draft \| published \| archived`; "content changes trigger a rebuild" (unowned) | ADR-016, ADR-017 |
 | 18 | Rollback | **One model — Risk → Detection → Rollback action → Recovery verification**, 7 named risks. `MIGRATION.md` §4 is authoritative; no other document restates it. | "revert if something breaks"; rollback duplicated across 4 files | `MIGRATION.md` §4 |
@@ -1141,7 +1142,8 @@ These hold at **every** phase and are the acceptance criteria for Phase 12:
 2. `sitemap.xml`, `sitemap-images.xml`, `robots.txt`, `llms.txt` keep their
    exact shapes and their 5 + 5 + 7 URL counts.
 3. `/api/chat`, `/api/chat/stream`, `/api/github`, `/api/contact` keep their
-   paths, request schemas, response shapes and status codes.
+   paths, required response fields and status codes; additive allow-listed
+   fields do not break the contract.
 4. The public bundle contains no secret and, from Phase 5, no
    `react-router-dom`.
 5. The build fails loudly on bad content; a deployed static site survives any
@@ -1156,7 +1158,7 @@ These hold at **every** phase and are the acceptance criteria for Phase 12:
 | Table count | "14", while listing 16 | **9**, with 7 removals justified |
 | Public content endpoints | 3 (`content`, `projects`, `projects/{slug}`) | **1** (`content`) |
 | Admin endpoints | ~25 | **24**, with 7 endpoint groups removed |
-| Blog | table + CRUD + route planned | static, deferred |
+| Blog | table + CRUD + route planned | removed from public site; static placeholders unrendered |
 | `profile.seo`, `profile.techStack` | implicitly migrated | **dead code, deleted** |
 | `site_profile` columns | ~19 | **16**, each with a verified consumer |
 | Icon registry | assumed to exist | **new file, new work, bounded** |

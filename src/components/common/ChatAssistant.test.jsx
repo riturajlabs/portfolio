@@ -174,6 +174,30 @@ describe("ChatAssistant", () => {
         expect(screen.queryByLabelText("Try again")).toBeNull();
     });
 
+    it("regenerates a successful answer in the same bubble", async () => {
+        let call = 0;
+        const fetchImpl = vi.fn(async () => {
+            call += 1;
+            return streamResponse(successFrames(`answer-${call}`));
+        });
+
+        render(
+            <ChatAssistant
+                chatTransport={{ fetchImpl, sleep: vi.fn(async () => {}) }}
+            />,
+        );
+
+        await ask("best projects?");
+        await waitFor(() => expect(screen.getByText("answer-1")).toBeTruthy());
+        const userTurnsBefore = screen.getAllByText("best projects?").length;
+
+        fireEvent.click(screen.getByLabelText("Regenerate response"));
+
+        await waitFor(() => expect(screen.getByText("answer-2")).toBeTruthy());
+        expect(screen.queryByText("answer-1")).toBeNull();
+        expect(screen.getAllByText("best projects?").length).toBe(userTurnsBefore);
+    });
+
     it("clears loading and streams again under React StrictMode", async () => {
         let call = 0;
         const fetchImpl = vi.fn(async () => {
@@ -303,5 +327,71 @@ describe("ChatAssistant (U7)", () => {
 
         expect(document.querySelector(".chat-typing-skeleton")).not.toBeNull();
         expect(document.querySelector(".chat-skeleton-line")).not.toBeNull();
+    });
+
+    describe("backend origin isolation", () => {
+        beforeEach(() => {
+            vi.unstubAllEnvs();
+            vi.unstubAllGlobals();
+        });
+
+        it("fails closed in Preview when VITE_BACKEND_URL targets a known production host", async () => {
+            vi.resetModules();
+            vi.stubGlobal("__VERCEL_ENV__", "preview");
+            vi.stubEnv("VITE_BACKEND_URL", "https://portfolio-lxdx.onrender.com");
+            vi.spyOn(console, "warn").mockImplementation(() => {});
+            const fetchImpl = vi.fn();
+
+            try {
+                const { default: IsolatedChat } = await import("./ChatAssistant");
+                render(
+                    <IsolatedChat
+                        chatTransport={{ fetchImpl, sleep: vi.fn(async () => {}) }}
+                    />
+                );
+                fireEvent.click(screen.getByLabelText("Open AI Chat"));
+                fireEvent.click(screen.getByRole("button", { name: "About Ritu" }));
+
+                expect(
+                    await screen.findByText(/The AI service is temporarily unavailable/i)
+                ).toBeTruthy();
+                expect(fetchImpl).not.toHaveBeenCalled();
+            } finally {
+                vi.unstubAllEnvs();
+                vi.unstubAllGlobals();
+                vi.restoreAllMocks();
+                vi.resetModules();
+            }
+        });
+
+        it("uses a legitimate staging VITE_BACKEND_URL in Preview", async () => {
+            vi.resetModules();
+            vi.stubGlobal("__VERCEL_ENV__", "preview");
+            vi.stubEnv("VITE_BACKEND_URL", "https://staging-ai.example/");
+            const fetchImpl = vi.fn(async () =>
+                streamResponse(successFrames("Staging AI answer"))
+            );
+
+            try {
+                const { default: IsolatedChat } = await import("./ChatAssistant");
+                render(
+                    <IsolatedChat
+                        chatTransport={{ fetchImpl, sleep: vi.fn(async () => {}) }}
+                    />
+                );
+                fireEvent.click(screen.getByLabelText("Open AI Chat"));
+                fireEvent.click(screen.getByRole("button", { name: "About Ritu" }));
+
+                expect(await screen.findByText("Staging AI answer")).toBeTruthy();
+                expect(fetchImpl).toHaveBeenCalledWith(
+                    "https://staging-ai.example/chat/stream",
+                    expect.objectContaining({ method: "POST" })
+                );
+            } finally {
+                vi.unstubAllEnvs();
+                vi.unstubAllGlobals();
+                vi.resetModules();
+            }
+        });
     });
 });

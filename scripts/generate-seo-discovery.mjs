@@ -53,18 +53,32 @@ import {
     findSitemapUrlProblems,
     resolveDiscoveryInputs,
 } from "./seo/discovery.mjs";
+import {
+    assertEffectiveStaticSeoOrigin,
+    assertStaticSeoUrl,
+} from "../src/lib/staticSeoUrl.js";
+import { isEmailAddress } from "../src/lib/urlContract.js";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(scriptDir, "..");
 const distDir = path.join(rootDir, "dist");
 const prerenderDir = path.join(rootDir, ".prerender");
 const entryPath = path.join(prerenderDir, "entry.mjs");
+const staticSeoPath = path.join(rootDir, "src", "config", "seo.js");
 
 const LABEL = "[discovery]";
 
 function fail(message) {
     console.error(`\n${LABEL} FAILED: ${message}\n`);
     process.exit(1);
+}
+
+const staticSeo = (await import(pathToFileURL(staticSeoPath).href)).default;
+
+try {
+    assertStaticSeoUrl(staticSeo.url);
+} catch (error) {
+    fail(error.message);
 }
 
 
@@ -84,13 +98,27 @@ if (!fs.existsSync(entryPath)) {
 // generator: URLs here are produced by the same helpers that wrote
 // the canonical tags on the pages themselves.
 const {
-    SITE_URL,
+    SITE_URL: effectiveSiteUrl,
     absoluteUrl,
     projectPageUrl,
     projects,
     profile,
     seo,
 } = await import(pathToFileURL(entryPath).href);
+
+let SITE_URL;
+try {
+    SITE_URL = assertEffectiveStaticSeoOrigin(effectiveSiteUrl, staticSeo.url);
+} catch (error) {
+    fail(error.message);
+}
+
+for (const email of [profile.social.email, seo.person.email]) {
+    if (email === null || email === undefined) continue;
+    if (!isEmailAddress(email)) {
+        fail("discovery inputs contain a malformed bare email address.");
+    }
+}
 
 if (!fs.existsSync(path.join(distDir, "index.html"))) {
     fail("dist/index.html is missing — run `vite build` first.");
