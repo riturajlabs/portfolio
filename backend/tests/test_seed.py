@@ -614,13 +614,14 @@ async def test_seed_preserves_existing_case_study_on_case_study_only_snapshot_ch
     """Existing case studies are CMS-owned: reseed must not overwrite them."""
     first_data = _snapshot_with_case_study(CASE_STUDY_SLUG, _valid_case_study("First"))
     await run_seed(test_database_url, first_data)
+    first_stored = await _stored_case_study(engine, CASE_STUDY_SLUG)
     first = await _fingerprint(engine, include_timestamps=False)
 
     second_data = _snapshot_with_case_study(CASE_STUDY_SLUG, _valid_case_study("Second"))
     report = await run_seed(test_database_url, second_data)
     assert report["project"].updated == 0
     assert report["project"].unchanged == EXPECTED_COUNTS["project"]
-    assert await _stored_case_study(engine, CASE_STUDY_SLUG) == _valid_case_study("First")
+    assert await _stored_case_study(engine, CASE_STUDY_SLUG) == first_stored
     second = await _fingerprint(engine, include_timestamps=False)
 
     assert second == first

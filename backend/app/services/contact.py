@@ -25,7 +25,6 @@ import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
-from app.logging import log_event
 from app.models import ContactMessage
 
 logger = logging.getLogger("app.contact")
@@ -201,14 +200,18 @@ async def send_via_resend(
         error_detail = error_fields.get("provider_error_detail")
         if error_detail:
             safe_parts.append(f"detail={error_detail}")
-        log_event(
-            logger,
+        # Stable event name for structured filtering; message includes safe tokens
+        # for human-readable logs without exposing provider PII/body content.
+        logger.log(
             logging.ERROR,
             " ".join(safe_parts),
-            error="HTTPStatusError",
-            provider="resend",
-            operation="send",
-            **error_fields,
+            extra={
+                "event": "contact_provider_response_failed",
+                "error": "HTTPStatusError",
+                "provider": "resend",
+                "operation": "send",
+                **error_fields,
+            },
         )
         raise httpx.HTTPStatusError(
             f"Resend returned {response.status_code}",
