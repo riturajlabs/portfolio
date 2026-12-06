@@ -538,6 +538,22 @@ class SeoAdmin(BaseModel):
     person: Person
 
 
+class AdminSocialOut(BaseModel):
+    """Admin read shape for profile social links.
+
+    The public content contract requires fully valid URLs/email (`Social`), but a
+    seeded/minimal admin profile may not have social links configured yet. The
+    admin editor needs to read and render that state without turning a profile
+    GET into a 500; write validation remains strict via `ProfileUpdateIn.social`.
+    """
+
+    model_config = _STRICT
+
+    github: str = ""
+    linkedin: str = ""
+    email: str = ""
+
+
 class ProfileOut(BaseModel):
     model_config = _STRICT
 
@@ -556,7 +572,7 @@ class ProfileOut(BaseModel):
     # the admin GET exposes it; the public content payload never does.
     resume_key: str | None = None
     stats: list[Stat] = Field(default_factory=list)
-    social: Social
+    social: AdminSocialOut
     about: About
     seo: SeoAdmin
     updated_at: datetime

@@ -575,7 +575,7 @@ async def test_seed_preserves_existing_cms_case_study_for_snapshot_values(
     for _ in range(2):
         report = await run_seed(test_database_url, snapshot)
         assert report["project"].updated == 0
-        assert report["project"].unchanged == 1
+        assert report["project"].unchanged == EXPECTED_COUNTS["project"]
         assert await _stored_case_study(engine, CASE_STUDY_SLUG) == cms_case_study
         assert await _project_business_row(engine, CASE_STUDY_SLUG) == before
         assert await _fingerprint(engine) == before_fingerprint
@@ -608,32 +608,26 @@ async def test_seed_rejects_invalid_case_study_before_writes(engine: AsyncEngine
     assert await _count(engine, "project") == 0
 
 
-async def test_seed_fingerprint_detects_case_study_only_changes(
+async def test_seed_preserves_existing_case_study_on_case_study_only_snapshot_change(
     engine: AsyncEngine, test_database_url: str
 ) -> None:
+    """Existing case studies are CMS-owned: reseed must not overwrite them."""
     first_data = _snapshot_with_case_study(CASE_STUDY_SLUG, _valid_case_study("First"))
     await run_seed(test_database_url, first_data)
     first = await _fingerprint(engine, include_timestamps=False)
 
     second_data = _snapshot_with_case_study(CASE_STUDY_SLUG, _valid_case_study("Second"))
     report = await run_seed(test_database_url, second_data)
-    assert report["project"].updated == 1
+    assert report["project"].updated == 0
+    assert report["project"].unchanged == EXPECTED_COUNTS["project"]
+    assert await _stored_case_study(engine, CASE_STUDY_SLUG) == _valid_case_study("First")
     second = await _fingerprint(engine, include_timestamps=False)
 
-    first_rows = next(rows for name, rows in first if name == "project")
-    second_rows = next(rows for name, rows in second if name == "project")
-    first_row = next(row for row in first_rows if row[0] == CASE_STUDY_SLUG)
-    second_row = next(row for row in second_rows if row[0] == CASE_STUDY_SLUG)
-    assert first_row[1] == second_row[1]
-    assert first_row[2] != second_row[2]
-    assert second != first
+    assert second == first
 
     report = await run_seed(test_database_url, second_data)
     assert report["project"].updated == 0
     third = await _fingerprint(engine, include_timestamps=False)
-    third_rows = next(rows for name, rows in third if name == "project")
-    third_row = next(row for row in third_rows if row[0] == CASE_STUDY_SLUG)
-    assert third_row[2] == second_row[2]
     assert third == second
 
 

@@ -95,7 +95,7 @@ async def _seed_full_profile(engine: AsyncEngine) -> None:
                 "description": "desc",
                 "keywords": ["ai"],
                 "author": "Ritu Raj",
-                "image": "/images/profile.webp",
+                "image": "https://riturajprofile.vercel.app/images/profile.webp",
                 "imageAlt": "Ritu Raj",
                 "twitterCard": "summary",
                 "twitterSite": "@riturajlabs",
