@@ -3,11 +3,12 @@
  *
  * Sends form submissions to the FastAPI backend at `/api/contact`.
  *
- * In production (`VITE_BACKEND_URL` unset) the call is same-origin and the
+ * In production (`VITE_API_URL` unset) the call is same-origin and the
  * Vercel rewrite forwards it directly to the backend. Contact is public and is
  * handled by edge middleware for signed client identity, not the chat key.
  *
- * In local dev, Vite proxies `/api/contact` to the backend on port 8001.
+ * In local dev, Vite proxies `/api/contact` to the backend on port 8001
+ * even when `VITE_BACKEND_URL` points to the local AI service on port 8000.
  */
 
 import {

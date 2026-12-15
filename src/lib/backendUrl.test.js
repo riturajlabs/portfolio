@@ -263,5 +263,17 @@ describe("resolveBackendBaseUrl & configuration guards", () => {
         const resolved = viteConfig({ command: "build", mode: "production" });
         expect(resolved.define.__VERCEL_ENV__).toBe('"preview"');
     });
+
+    it("keeps VITE_BACKEND_URL chat-only in backendBaseUrl.js while preserving VITE_API_URL", async () => {
+        vi.resetModules();
+        vi.stubEnv("VITE_BACKEND_URL", "http://localhost:8000");
+        vi.stubEnv("VITE_API_URL", "");
+
+        const mod = await import("./backendBaseUrl.js");
+        expect(mod.CHAT_BACKEND_BASE_URL).toBe("http://localhost:8000");
+        expect(mod.CHAT_BACKEND_BASE_URL_ERROR).toBeNull();
+        expect(mod.BACKEND_BASE_URL).toBe("");
+        expect(mod.BACKEND_BASE_URL_ERROR).toBeNull();
+    });
 });
 

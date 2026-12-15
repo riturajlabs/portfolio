@@ -157,16 +157,38 @@ describe("getGithubData", () => {
             vi.resetModules();
         });
 
+        it("keeps local GitHub requests on the same-origin Vite proxy even when VITE_BACKEND_URL is set for chat", async () => {
+            vi.stubGlobal("__VERCEL_ENV__", "");
+            vi.stubEnv("VITE_BACKEND_URL", "http://localhost:8000");
+            vi.stubEnv("VITE_API_URL", "");
+            const fetchMock = vi.fn().mockResolvedValue({
+                ok: true,
+                json: async () => ({
+                    profile: { login: "riturajlabs", avatar_url: "https://x/a.png", name: "Ritu Raj" },
+                    repositories: [],
+                }),
+            });
+            vi.stubGlobal("fetch", fetchMock);
+
+            const { getGithubData } = await loadService();
+            const result = await getGithubData();
+
+            expect(result.status).toBe("live");
+            expect(fetchMock).toHaveBeenCalledWith(
+                "/api/github",
+                expect.objectContaining({ method: "GET" })
+            );
+        });
+
         it.each([
-            ["VITE_BACKEND_URL", "https://portfolio-api-j7xc.onrender.com"],
-            ["VITE_API_URL", "https://riturajlabs.vercel.app"],
+            "https://portfolio-api-j7xc.onrender.com",
+            "https://riturajlabs.vercel.app",
         ])(
-            "fails closed without fetching in Preview when %s is production %s",
-            async (envKey, origin) => {
+            "fails closed without fetching in Preview when VITE_API_URL is production %s",
+            async (origin) => {
                 vi.stubGlobal("__VERCEL_ENV__", "preview");
                 vi.stubEnv("VITE_BACKEND_URL", "");
-                vi.stubEnv("VITE_API_URL", "");
-                vi.stubEnv(envKey, origin);
+                vi.stubEnv("VITE_API_URL", origin);
                 const fetchMock = vi.fn();
                 vi.stubGlobal("fetch", fetchMock);
                 vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -180,7 +202,7 @@ describe("getGithubData", () => {
             }
         );
 
-        it("fetches from a legitimate staging origin in Preview", async () => {
+        it("fetches from a legitimate staging VITE_API_URL in Preview", async () => {
             vi.stubGlobal("__VERCEL_ENV__", "preview");
             vi.stubEnv("VITE_BACKEND_URL", "");
             vi.stubEnv("VITE_API_URL", "https://staging-api.example");

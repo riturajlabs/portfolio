@@ -95,17 +95,37 @@ describe("sendEmail", () => {
             vi.resetModules();
         });
 
+        it("keeps local contact requests on the same-origin Vite proxy even when VITE_BACKEND_URL is set for chat", async () => {
+            vi.resetModules();
+            vi.stubGlobal("__VERCEL_ENV__", "");
+            vi.stubEnv("VITE_BACKEND_URL", "http://localhost:8000");
+            vi.stubEnv("VITE_API_URL", "");
+            const fetchMock = vi.fn().mockResolvedValue({
+                ok: true,
+                json: async () => ({ ok: true }),
+            });
+            vi.stubGlobal("fetch", fetchMock);
+
+            const { sendEmail: localSendEmail } = await import("./emailService");
+
+            await expect(localSendEmail(PAYLOAD)).resolves.toEqual({ ok: true });
+            expect(fetchMock).toHaveBeenCalledWith(
+                "/api/contact",
+                expect.objectContaining({ method: "POST" })
+            );
+        });
+
         it.each([
-            ["VITE_BACKEND_URL", "https://portfolio-api-j7xc.onrender.com"],
-            ["VITE_API_URL", "https://portfolio-lxdx.onrender.com"],
+            "https://portfolio-api-j7xc.onrender.com",
+            "https://portfolio-lxdx.onrender.com",
+            "https://riturajlabs.vercel.app",
         ])(
-            "fails closed in Preview when %s points at production %s",
-            async (envKey, origin) => {
+            "fails closed in Preview when VITE_API_URL points at production %s",
+            async (origin) => {
                 vi.resetModules();
                 vi.stubGlobal("__VERCEL_ENV__", "preview");
                 vi.stubEnv("VITE_BACKEND_URL", "");
-                vi.stubEnv("VITE_API_URL", "");
-                vi.stubEnv(envKey, origin);
+                vi.stubEnv("VITE_API_URL", origin);
                 const fetchMock = vi.fn();
                 vi.stubGlobal("fetch", fetchMock);
 
@@ -118,11 +138,11 @@ describe("sendEmail", () => {
             }
         );
 
-        it("fails closed when configured backend origin is malformed", async () => {
+        it("fails closed when configured VITE_API_URL is malformed", async () => {
             vi.resetModules();
             vi.stubGlobal("__VERCEL_ENV__", "preview");
-            vi.stubEnv("VITE_BACKEND_URL", "javascript:alert(1)");
-            vi.stubEnv("VITE_API_URL", "");
+            vi.stubEnv("VITE_BACKEND_URL", "");
+            vi.stubEnv("VITE_API_URL", "javascript:alert(1)");
             const fetchMock = vi.fn();
             vi.stubGlobal("fetch", fetchMock);
 
@@ -134,7 +154,7 @@ describe("sendEmail", () => {
             expect(fetchMock).not.toHaveBeenCalled();
         });
 
-        it("uses a legitimate staging origin in Preview", async () => {
+        it("uses a legitimate staging VITE_API_URL in Preview", async () => {
             vi.resetModules();
             vi.stubGlobal("__VERCEL_ENV__", "preview");
             vi.stubEnv("VITE_BACKEND_URL", "");

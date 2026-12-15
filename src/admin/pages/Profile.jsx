@@ -9,7 +9,7 @@ import { ApiError, fieldErrorMap, get, put, uploadResume } from "../api/client.j
 import { Field, Form } from "../components/Form.jsx";
 import IconPicker from "../components/IconPicker.jsx";
 import { useToast } from "../components/Toast.jsx";
-import { isExternalUrl, isResumeUrl, normalizeResumeUrl } from "../../lib/urlContract.js";
+import { isEmailAddress, isExternalUrl, isResumeUrl, normalizeResumeUrl } from "../../lib/urlContract.js";
 import { normalizeUrlValue } from "../lib/validators.js";
 
 function normalizeResumeValue(value) {
@@ -73,6 +73,9 @@ function profileFieldId(path) {
     name: "profile-name",
     title: "profile-title",
     resume: "profile-resume",
+    "social.github": "profile-social-github",
+    "social.linkedin": "profile-social-linkedin",
+    "social.email": "profile-social-email",
     "seo.image": "profile-seo-image",
   };
   return mapped[path] || `profile-section-${sectionForProfilePath(path)}`;
@@ -83,6 +86,9 @@ function labelForProfilePath(path) {
     name: "Name",
     title: "Title",
     resume: "Resume path",
+    "social.github": "GitHub URL",
+    "social.linkedin": "LinkedIn URL",
+    "social.email": "Email",
     "seo.image": "SEO image",
   };
   return mapped[path] || path;
@@ -294,9 +300,22 @@ function ProfileForm({ profile, onSave, saving, fieldErrors }) {
     if (!body.title.trim()) errors.title = "Title is required.";
     if (!body.resume.trim()) errors.resume = "Resume path is required.";
     else if (!isResumeUrl(body.resume)) errors.resume = "Must be an absolute path (start with /) or an http(s) URL.";
+    const socialLabels = {
+      github: "GitHub URL",
+      linkedin: "LinkedIn URL",
+    };
     for (const key of ["github", "linkedin"]) {
       const value = body.social[key];
-      if (value && !isExternalUrl(value)) errors[`social.${key}`] = "Must be a full http(s) URL.";
+      if (!value) {
+        errors[`social.${key}`] = `${socialLabels[key]} is required.`;
+      } else if (!isExternalUrl(value)) {
+        errors[`social.${key}`] = "Must be a full http(s) URL.";
+      }
+    }
+    if (!body.social.email) {
+      errors["social.email"] = "Email is required.";
+    } else if (!isEmailAddress(body.social.email)) {
+      errors["social.email"] = "Must be a bare email address (for example name@example.com).";
     }
     if (body.seo?.image && !isExternalUrl(body.seo.image)) {
       errors["seo.image"] = "Must be an absolute http(s) URL — a relative path fails the site build.";
@@ -390,14 +409,20 @@ function ProfileForm({ profile, onSave, saving, fieldErrors }) {
       </ProfileSection>
 
       <ProfileSection id="profile-section-social" title="Social" open={activeSection === "social"} onToggle={() => toggle("social")}>
-        <Field label="GitHub URL">
-          {(id) => <input id={id} className="admin-input" value={form.social?.github || ""} onChange={(e) => patchSocial({ github: e.target.value })} autoComplete="off" spellCheck="false" />}
+        <Field label="GitHub URL" htmlFor="profile-social-github" required error={fieldErrors["social.github"] || clientErrors["social.github"]}>
+          {(id, linked) => (
+            <input id={id} className="admin-input" value={form.social?.github || ""} onChange={(e) => patchSocial({ github: e.target.value })} aria-invalid={Boolean(fieldErrors["social.github"] || clientErrors["social.github"])} aria-describedby={linked.errorId} placeholder="https://github.com/username" autoComplete="off" spellCheck="false" />
+          )}
         </Field>
-        <Field label="LinkedIn URL">
-          {(id) => <input id={id} className="admin-input" value={form.social?.linkedin || ""} onChange={(e) => patchSocial({ linkedin: e.target.value })} autoComplete="off" spellCheck="false" />}
+        <Field label="LinkedIn URL" htmlFor="profile-social-linkedin" required error={fieldErrors["social.linkedin"] || clientErrors["social.linkedin"]}>
+          {(id, linked) => (
+            <input id={id} className="admin-input" value={form.social?.linkedin || ""} onChange={(e) => patchSocial({ linkedin: e.target.value })} aria-invalid={Boolean(fieldErrors["social.linkedin"] || clientErrors["social.linkedin"])} aria-describedby={linked.errorId} placeholder="https://linkedin.com/in/username" autoComplete="off" spellCheck="false" />
+          )}
         </Field>
-        <Field label="Email">
-          {(id) => <input id={id} className="admin-input" type="email" value={form.social?.email || ""} onChange={(e) => patchSocial({ email: e.target.value })} />}
+        <Field label="Email" htmlFor="profile-social-email" required error={fieldErrors["social.email"] || clientErrors["social.email"]}>
+          {(id, linked) => (
+            <input id={id} className="admin-input" type="email" value={form.social?.email || ""} onChange={(e) => patchSocial({ email: e.target.value })} aria-invalid={Boolean(fieldErrors["social.email"] || clientErrors["social.email"])} aria-describedby={linked.errorId} placeholder="name@example.com" />
+          )}
         </Field>
       </ProfileSection>
 

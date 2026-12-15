@@ -48,7 +48,11 @@ const PROFILE = {
   resume: IN_REPO_RESUME,
   resume_key: null,
   stats: [],
-  social: { github: "", linkedin: "", email: "" },
+  social: {
+    github: "https://github.com/riturajlabs",
+    linkedin: "https://linkedin.com/in/riturajlabs",
+    email: "riturajlabs@outlook.com",
+  },
   about: { tag: "", title: "", description: "", heading: "", paragraphs: [], cards: [] },
   seo: { person: {}, robots: {} },
 };
@@ -197,7 +201,7 @@ it("saves canonical resume, social and SEO URLs", async () => {
   await replaceField(user, /Resume path/, "HTTPS://EXAMPLE.com/resume.pdf");
 
   await user.click(await screen.findByRole("button", { name: /Social/ }));
-  await replaceField(user, "GitHub URL", "HTTPS://GITHUB.EXAMPLE");
+  await replaceField(user, /GitHub URL/, "HTTPS://GITHUB.EXAMPLE");
 
   await user.click(await screen.findByRole("button", { name: /Search engine/ }));
   await replaceField(user, "Image", "HTTPS://MEDIA.EXAMPLE/og.webp");
@@ -208,7 +212,11 @@ it("saves canonical resume, social and SEO URLs", async () => {
   expect(put.mock.calls[0][0]).toBe("/profile");
   expect(put.mock.calls[0][1]).toMatchObject({
     resume: "https://example.com/resume.pdf",
-    social: { github: "https://github.example/", linkedin: "", email: "" },
+    social: {
+      github: "https://github.example/",
+      linkedin: "https://linkedin.com/in/riturajlabs",
+      email: "riturajlabs@outlook.com",
+    },
     seo: { image: "https://media.example/og.webp" },
   });
 });
@@ -229,13 +237,11 @@ it("does not save an invalid resume URL", async () => {
   ).toBeGreaterThan(0);
 });
 
-it("serializes bare # social and SEO URLs to backend empty values", async () => {
+it("serializes bare # SEO image URL to backend empty value and blocks bare # social URLs before submit", async () => {
   const user = userEvent.setup();
 
   renderProfile();
   await openBasics(user);
-  await user.click(await screen.findByRole("button", { name: /Social/ }));
-  await replaceField(user, "GitHub URL", "#");
   await user.click(await screen.findByRole("button", { name: /Search engine/ }));
   await replaceField(user, "Image", "#");
   await user.click(screen.getByRole("button", { name: "Save profile" }));
@@ -243,10 +249,70 @@ it("serializes bare # social and SEO URLs to backend empty values", async () => 
   await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
   const body = put.mock.calls[0][1];
   expect(body).toMatchObject({
-    social: { github: "", linkedin: "", email: "" },
     seo: { image: "" },
   });
   expect(JSON.stringify(body)).not.toContain("#");
+
+  put.mockClear();
+  await user.click(await screen.findByRole("button", { name: /Social/ }));
+  await replaceField(user, /GitHub URL/, "#");
+  await user.click(screen.getByRole("button", { name: "Save profile" }));
+
+  expect(put).not.toHaveBeenCalled();
+  expect(
+    (await screen.findAllByText("GitHub URL is required.")).length
+  ).toBeGreaterThan(0);
+});
+
+it.each([
+  [/GitHub URL/, "GitHub URL is required."],
+  [/LinkedIn URL/, "LinkedIn URL is required."],
+])("blocks clearing %s before submitting the profile", async (label, message) => {
+  const user = userEvent.setup();
+
+  renderProfile();
+  await user.click(await screen.findByRole("button", { name: /Social/ }));
+  const field = await screen.findByLabelText(label);
+  await user.click(field);
+  await user.clear(field);
+  await user.click(screen.getByRole("button", { name: "Save profile" }));
+
+  expect(put).not.toHaveBeenCalled();
+  expect((await screen.findAllByText(message)).length).toBeGreaterThan(0);
+});
+
+it("blocks save and opens Social when loaded profile has blank social links", async () => {
+  const user = userEvent.setup();
+  get.mockResolvedValue({
+    ...PROFILE,
+    social: { github: "", linkedin: "", email: "" },
+  });
+
+  renderProfile();
+  await user.click(await screen.findByRole("button", { name: "Save profile" }));
+
+  expect(put).not.toHaveBeenCalled();
+  expect(await screen.findByRole("button", { name: /Social/ })).toHaveAttribute(
+    "aria-expanded",
+    "true"
+  );
+  expect((await screen.findAllByText("GitHub URL is required.")).length).toBeGreaterThan(0);
+  expect((await screen.findAllByText("LinkedIn URL is required.")).length).toBeGreaterThan(0);
+  expect((await screen.findAllByText("Email is required.")).length).toBeGreaterThan(0);
+});
+
+it("does not save a malformed social email", async () => {
+  const user = userEvent.setup();
+
+  renderProfile();
+  await user.click(await screen.findByRole("button", { name: /Social/ }));
+  await replaceField(user, /Email/, "mailto:riturajlabs@outlook.com");
+  await user.click(screen.getByRole("button", { name: "Save profile" }));
+
+  expect(put).not.toHaveBeenCalled();
+  expect(
+    (await screen.findAllByText("Must be a bare email address (for example name@example.com).")).length
+  ).toBeGreaterThan(0);
 });
 
 it("does not save an invalid social URL", async () => {
@@ -254,7 +320,7 @@ it("does not save an invalid social URL", async () => {
 
   renderProfile();
   await user.click(await screen.findByRole("button", { name: /Social/ }));
-  await replaceField(user, "GitHub URL", "example.com");
+  await replaceField(user, /GitHub URL/, "example.com");
   await user.click(screen.getByRole("button", { name: "Save profile" }));
 
   expect(put).not.toHaveBeenCalled();

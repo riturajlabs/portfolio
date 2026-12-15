@@ -284,8 +284,8 @@ variable set on the platform is harmless; a shipped one left unset is not.
 | `GITHUB_TOKEN` | yes | no | 8 · shipped | Raises the API limit |
 | `CONTACT_RATE_LIMIT` | no | no | 8 · shipped | Contact requests per window per IP. Default `5` |
 | `CONTACT_RATE_WINDOW_SECONDS` | no | no | 8 · shipped | Default `60` |
-| `CONTACT_REQUIRE_SIGNED_EDGE_IDENTITY` | no | no | 12 · shipped | `true` in production; rejects direct-origin contact requests without valid Vercel assertion |
-| `CONTACT_EDGE_SIGNING_KEYS` | yes | yes | 12 · shipped | Backend JSON map of key IDs to dedicated HMAC secrets (minimum 32 UTF-8 bytes); Render blueprint declares this secret |
+| `CONTACT_REQUIRE_SIGNED_EDGE_IDENTITY` | no | yes | 12 · shipped | Must be set to `true` manually in the Render Dashboard for `production` and `staging` (`Settings` refuses startup otherwise; omitted from the committed `render.yaml` Blueprint); rejects direct-origin contact requests without a valid Vercel assertion |
+| `CONTACT_EDGE_SIGNING_KEYS` | yes | yes | 12 · shipped | Backend JSON map of key IDs to dedicated HMAC secrets (minimum 32 UTF-8 bytes); **must be configured manually in the Render Dashboard before starting/deploying** (not declared in the committed `render.yaml` Blueprint) |
 | `AWS_ACCESS_KEY_ID` | yes | yes | Neon · shipped | Object storage credential for `POST /api/admin/uploads` |
 | `AWS_SECRET_ACCESS_KEY` | yes | yes | Neon · shipped | Object storage secret |
 | `AWS_ENDPOINT_URL_S3` | no | yes | Neon · shipped | `neon deploy` endpoint; **branch-scoped**, so it changes with the branch |
@@ -417,8 +417,13 @@ In Vercel, set `CONTACT_EDGE_KEY_ID=contact-v1` and
 `CONTACT_EDGE_SIGNING_SECRET` to the matching secret. Never put either secret
 in a `VITE_*` variable. For Preview, use the separate
 `CONTACT_PREVIEW_EDGE_KEY_ID` and `CONTACT_PREVIEW_EDGE_SIGNING_SECRET` with the
-staging backend map. The checked-in `render.yaml` enables strict mode and
-declares the secret, but does not configure actual dashboard values.
+staging backend map. **Manual Render Dashboard prerequisite:** the committed
+`render.yaml` sets `ENVIRONMENT=production` without declaring
+`CONTACT_REQUIRE_SIGNED_EDGE_IDENTITY` or `CONTACT_EDGE_SIGNING_KEYS`, and
+`Settings` refuses API startup outside `development` if either is absent. You
+must configure both in the Render service environment before creating/deploying
+from the Blueprint (or explicitly add them to `render.yaml` first); `render.yaml`
+never stores dashboard secret values.
 
 The root `middleware.js` is Vercel Routing Middleware; no runtime override is
 configured, so it uses the default Edge runtime. Vercel documents Web Crypto as
@@ -648,7 +653,7 @@ content API.
 | # | Step | Command / action | Verification gate | Blast radius |
 |---|---|---|---|---|
 | 1 | Provision PostgreSQL | Create a managed instance and copy its connection string (`?sslmode=require` for a render.com/external URL). Store it as `DATABASE_URL` on the `portfolio-api` service. Prefer a non-expiring free tier (Neon) — Render free Postgres **expires 30 days after creation** (§11) | `psql "$DATABASE_URL" -c 'select 1'` connects | none |
-| 2 | Deploy backend service | Set `ADMIN_BOOTSTRAP_TOKEN` (≥32 chars, one-time) plus the other `sync: false` secrets, then create/sync the Blueprint. The build runs `alembic upgrade head` against `DATABASE_URL` | Build log shows `alembic upgrade head` succeeding; the service starts | none |
+| 2 | Deploy backend service | Set `ADMIN_BOOTSTRAP_TOKEN` (≥32 chars, one-time), the `sync: false` secrets, **and manual dashboard variables `CONTACT_REQUIRE_SIGNED_EDGE_IDENTITY=true` + `CONTACT_EDGE_SIGNING_KEYS`** (omitted from the committed Blueprint but required at startup for `ENVIRONMENT=production`), then create/sync and deploy. The build runs `alembic upgrade head` against `DATABASE_URL` | Build log shows `alembic upgrade head` succeeding; the service starts | none |
 | 3 | Verify backend liveness | `GET https://portfolio-api-j7xc.onrender.com/health` | **`200`** — process alive, no dependency check (allow ~1 min on the first cold start) | none |
 | 4 | Verify readiness endpoint | `GET https://portfolio-api-j7xc.onrender.com/ready` | **`200`** — database reachable **and** migrations applied. `503` means stop. | none |
 | 5 | Bootstrap admin + content | On a machine with Node: `ADMIN_EMAIL=… ADMIN_PASSWORD=… ADMIN_BOOTSTRAP_TOKEN=… CONTENT_API_URL=https://portfolio-api-j7xc.onrender.com/api/content npm run admin:bootstrap` (§6.6) | **Exits `0`** and reports the summary (5 projects, 16 skills, …); a repeat run exits `0` with "already bootstrapped (409)" | none |
@@ -796,6 +801,11 @@ Run migrations inside Render (as part of the build) — never point a local or t
   entry with `fromDatabase: { name: <db>, property: connectionString }`.
 * Vercel — the frontend and its variables (§3.3). `vercel.json` already rewrites to
   `portfolio-api-j7xc.onrender.com`, so the Render service must keep that name.
+* Required dashboard-managed contact signing settings on `portfolio-api` — the
+  committed `render.yaml` does not declare `CONTACT_REQUIRE_SIGNED_EDGE_IDENTITY`
+  or `CONTACT_EDGE_SIGNING_KEYS`, both of which are mandatory at startup when
+  `ENVIRONMENT=production`. Add both manually in the Render Dashboard before the
+  first deploy/sync (§3.3).
 
 Render does not read `runtime.txt`, so the committed `backend/runtime.txt` and
 `ai_service/runtime.txt` are inert; Python is pinned by `PYTHON_VERSION` /
