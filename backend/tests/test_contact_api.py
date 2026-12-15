@@ -18,10 +18,17 @@ Notable behaviours under test:
 from __future__ import annotations
 
 import logging
+from types import SimpleNamespace
+from typing import cast
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.requests import Request
 
 from app.routes import contact as contact_routes
 from app.services import contact as contact_service
@@ -211,6 +218,239 @@ async def test_honeypot_filled_returns_200_and_stores_nothing(client, engine) ->
     assert response.status_code == 200
     assert response.json() == {"success": True, "message": SUCCESS_MESSAGE}
     assert await _read_messages(engine) == []
+
+
+def _contact_request() -> Request:
+    return Request(
+        {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/api/contact",
+            "raw_path": b"/api/contact",
+            "query_string": b"",
+            "headers": [],
+            "server": ("testserver", 80),
+            "client": ("127.0.0.1", 12345),
+            "root_path": "",
+        }
+    )
+
+
+def _parameterized_integrity_error() -> IntegrityError:
+    return IntegrityError(
+        "INSERT INTO contact_message (name, email, message) VALUES (...)",
+        {
+            "name": "LOG_SENTINEL_NAME",
+            "email": "LOG_SENTINEL_EMAIL",
+            "message": "LOG_SENTINEL_MESSAGE",
+        },
+        Exception("synthetic constraint violation"),
+    )
+
+
+@pytest.mark.asyncio
+async def test_storage_error_log_redacts_submitted_contact_parameters(
+    monkeypatch, caplog
+) -> None:
+    error = _parameterized_integrity_error()
+    assert all(
+        value in str(error)
+        for value in ("LOG_SENTINEL_NAME", "LOG_SENTINEL_EMAIL", "LOG_SENTINEL_MESSAGE")
+    )
+    monkeypatch.setattr(
+        contact_service, "create_message", AsyncMock(side_effect=error)
+    )
+    monkeypatch.setattr(
+        contact_routes, "client_ip_hash", lambda _ip: "a" * 64
+    )
+
+    with caplog.at_level(logging.ERROR, logger="app.contact"):
+        with pytest.raises(HTTPException) as raised:
+            await contact_routes.send_contact(
+                _contact_request(),
+                "203.0.113.8",
+                None,
+                cast(AsyncSession, None),
+                contact_routes.ContactRequest(**VALID_PAYLOAD),
+            )
+
+    assert raised.value.status_code == 503
+    assert "contact_storage_failed" in caplog.text
+    assert all(
+        value not in caplog.text
+        for value in ("LOG_SENTINEL_NAME", "LOG_SENTINEL_EMAIL", "LOG_SENTINEL_MESSAGE")
+    )
+    record = next(
+        record for record in caplog.records if record.event == "contact_storage_failed"
+    )
+    assert record.error == "IntegrityError"
+    assert record.request_id
+    assert record.operation == "insert"
+    assert not hasattr(record, "exception")
+
+
+@pytest.mark.asyncio
+async def test_failed_status_update_log_redacts_database_parameters(
+    monkeypatch, caplog
+) -> None:
+    error = _parameterized_integrity_error()
+    monkeypatch.setattr(
+        contact_service, "mark_delivery", AsyncMock(side_effect=error)
+    )
+
+    with caplog.at_level(logging.ERROR, logger="app.contact"):
+        await contact_routes._mark_failed(None, object(), "test-request-id")
+
+    assert "contact_failed_update_failed" in caplog.text
+    assert all(
+        value not in caplog.text
+        for value in ("LOG_SENTINEL_NAME", "LOG_SENTINEL_EMAIL", "LOG_SENTINEL_MESSAGE")
+    )
+    record = next(
+        record
+        for record in caplog.records
+        if record.event == "contact_failed_update_failed"
+    )
+    assert record.error == "IntegrityError"
+    assert record.request_id == "test-request-id"
+    assert record.operation == "mark_failed"
+    assert not hasattr(record, "exception")
+
+
+@pytest.mark.asyncio
+async def test_provider_error_logs_metadata_without_contact_fields(
+    monkeypatch, caplog
+) -> None:
+    name = "CONTACT_LOG_NAME_SENTINEL_7e21"
+    email = "CONTACT_LOG_EMAIL_SENTINEL_7e21@example.com"
+    message = "CONTACT_LOG_MESSAGE_SENTINEL_7e21"
+    provider_message = f"Provider rejected {name} {email}: {message}"
+    record = object()
+
+    def _provider_error(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            422,
+            json={
+                "name": "validation_error",
+                "statusCode": 422,
+                "message": provider_message,
+            },
+            request=request,
+        )
+
+    monkeypatch.setattr(
+        contact_service,
+        "get_settings",
+        lambda: SimpleNamespace(
+            RESEND_API_KEY="test-api-key",
+            CONTACT_FROM_EMAIL="portfolio@example.com",
+            CONTACT_TO_EMAIL="owner@example.com",
+            RESEND_API_URL="https://api.resend.com/emails",
+        ),
+    )
+    send_via_resend = contact_service.send_via_resend
+
+    async def _send_with_mock_provider(*, name: str, email: str, message: str) -> str:
+        return await send_via_resend(
+            name=name,
+            email=email,
+            message=message,
+            transport=httpx.MockTransport(_provider_error),
+        )
+
+    monkeypatch.setattr(contact_service, "create_message", AsyncMock(return_value=record))
+    monkeypatch.setattr(
+        contact_service, "send_via_resend", _send_with_mock_provider
+    )
+    mark_delivery = AsyncMock()
+    monkeypatch.setattr(contact_service, "mark_delivery", mark_delivery)
+    monkeypatch.setattr(contact_routes, "client_ip_hash", lambda _ip: "a" * 64)
+
+    with caplog.at_level(logging.ERROR, logger="app.contact"):
+        with pytest.raises(HTTPException) as raised:
+            await contact_routes.send_contact(
+                _contact_request(),
+                "203.0.113.8",
+                None,
+                cast(AsyncSession, None),
+                contact_routes.ContactRequest(
+                    name=name, email=email, message=message
+                ),
+            )
+
+    assert raised.value.status_code == 502
+    assert raised.value.detail == (
+        "Failed to send message. Please try again or email me directly."
+    )
+    assert mark_delivery.await_args.args[2] == "failed"
+    for sentinel in (name, email, message):
+        assert sentinel not in caplog.text
+
+    provider_record = next(
+        record
+        for record in caplog.records
+        if record.event == "contact_provider_response_failed"
+    )
+    assert provider_record.error == "HTTPStatusError"
+    assert provider_record.provider == "resend"
+    assert provider_record.operation == "send"
+    assert provider_record.status_code == 422
+
+    route_record = next(
+        record for record in caplog.records if record.event == "contact_send_failed"
+    )
+    assert route_record.error == "HTTPStatusError"
+    assert route_record.provider == "resend"
+    assert route_record.operation == "send"
+    assert route_record.request_id
+    assert not hasattr(route_record, "exception")
+
+
+@pytest.mark.asyncio
+async def test_misconfiguration_log_redacts_exception_text(monkeypatch, caplog) -> None:
+    name = "CONTACT_LOG_NAME_SENTINEL_91bc"
+    email = "CONTACT_LOG_EMAIL_SENTINEL_91bc@example.com"
+    message = "CONTACT_LOG_MESSAGE_SENTINEL_91bc"
+    error_message = f"Provider configuration rejected {name} {email}: {message}"
+    record = object()
+    monkeypatch.setattr(contact_service, "create_message", AsyncMock(return_value=record))
+    monkeypatch.setattr(
+        contact_service,
+        "send_via_resend",
+        AsyncMock(side_effect=RuntimeError(error_message)),
+    )
+    monkeypatch.setattr(contact_service, "mark_delivery", AsyncMock())
+    monkeypatch.setattr(contact_routes, "client_ip_hash", lambda _ip: "a" * 64)
+
+    with caplog.at_level(logging.ERROR, logger="app.contact"):
+        with pytest.raises(HTTPException) as raised:
+            await contact_routes.send_contact(
+                _contact_request(),
+                "203.0.113.8",
+                None,
+                cast(AsyncSession, None),
+                contact_routes.ContactRequest(
+                    name=name, email=email, message=message
+                ),
+            )
+
+    assert raised.value.status_code == 502
+    assert raised.value.detail == (
+        "Contact form is temporarily unavailable. Please email me directly."
+    )
+    for sentinel in (name, email, message):
+        assert sentinel not in caplog.text
+
+    route_record = next(
+        record for record in caplog.records if record.event == "contact_misconfigured"
+    )
+    assert route_record.error == "RuntimeError"
+    assert route_record.provider == "resend"
+    assert route_record.operation == "send"
+    assert route_record.request_id
 
 
 async def test_unknown_field_is_rejected_422(client) -> None:

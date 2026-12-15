@@ -12,7 +12,7 @@
 ## Public site
 
 - [ ] Homepage loads without unexpected console errors.
-- [ ] Seven navigation anchors resolve.
+- [ ] Five navigation anchors resolve; seven section ids are present; no Blog anchor.
 - [ ] Theme toggle persists across refresh.
 - [ ] All five project cards open their project pages.
 - [ ] Project metadata, images, canonical URLs, sitemap, robots, and resume load.

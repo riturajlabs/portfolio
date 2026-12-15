@@ -1,0 +1,11 @@
+{
+  "key_id": "test-key-1",
+  "client_ip": "203.0.113.7",
+  "timestamp": "1796083200",
+  "method": "POST",
+  "path": "/api/contact",
+  "nonce": "AAECAwQFBgcICQoLDA0ODw",
+  "secret": "test-only-contact-edge-secret-32-bytes!!",
+  "payload": "contact-edge-v1\ntest-key-1\n203.0.113.7\n1796083200\nPOST\n/api/contact\nAAECAwQFBgcICQoLDA0ODw",
+  "signature": "2b69b0086d93d704019f66cf990c99a5ea3b9478a0ba8aa002b46601ba41a7f2"
+}

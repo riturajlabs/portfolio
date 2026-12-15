@@ -10,6 +10,7 @@ import {
 
 import SectionTitle from "../common/SectionTitle";
 import { sendEmail } from "../../services/emailService";
+import { normalizeEmailHref } from "../../lib/urlContract.js";
 import { socials } from "../../lib/publicContent";
 
 import "../../styles/contacts.css";
@@ -158,14 +159,17 @@ function Contact() {
 
         const email = byName.Email;
         if (email) {
-            const address = email.url.replace(/^mailto:/, "");
-            links.push({
-                icon: <email.icon />,
-                title: "Email",
-                value: address,
-                link: email.url,
-                copy: address,
-            });
+            const href = normalizeEmailHref(email.url);
+            if (href !== null) {
+                const address = href.replace(/^mailto:/, "").split("?")[0];
+                links.push({
+                    icon: <email.icon />,
+                    title: "Email",
+                    value: address,
+                    link: href,
+                    copy: address,
+                });
+            }
         }
 
         for (const name of ["LinkedIn", "GitHub"]) {
@@ -245,8 +249,7 @@ function Contact() {
         }
     }
 
-    async function handleSubmit(e) {
-        e.preventDefault();
+    async function validateAndDeliver() {
         if (loading) return;
 
         const nextErrors = {
@@ -271,8 +274,13 @@ function Contact() {
         await deliver({ ...formData });
     }
 
+    async function handleSubmit(e) {
+        e.preventDefault();
+        await validateAndDeliver();
+    }
+
     const handleCancel = () => abortRef.current?.abort();
-    const handleRetry = () => deliver({ ...formData });
+    const handleRetry = () => validateAndDeliver();
 
     return (
         <section id="contact" className="contact-section" aria-label="Contact">

@@ -9,10 +9,11 @@ What is new is persistence. The message is stored before Resend is called
 (`DATABASE.md` §5.6), so a send outage loses nothing: the row exists with
 `delivery_status='failed'`, and the client still gets the documented `502`.
 
-Public by design. No `X-API-Key` is required or checked — the header the edge
-middleware injects for `/api/contact` is redundant here, exactly as it was on
-`ai_service`. Controls: server-side validation, a honeypot field, and the
-per-IP fixed-window limiter (5/minute, `API.md` §8).
+Public submissions are accepted through Vercel without the chat `X-API-Key`.
+In strict production mode, the edge must provide a valid signed client identity;
+direct-origin requests without it are rejected. Controls also include server-side
+validation, a honeypot field, and the per-identity fixed-window limiter
+(5/minute, `API.md` §8).
 """
 
 from __future__ import annotations
@@ -28,8 +29,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.db.session import get_session
+from app.errors import new_request_id
 from app.logging import log_event
-from app.rate_limit import FixedWindowLimiter, client_ip, rate_limit_response
+from app.rate_limit import FixedWindowLimiter, rate_limit_response
+from app.security.contact_edge_identity import require_contact_client_ip
 from app.services import contact as contact_service
 from app.services.auth import client_ip_hash
 from app.session_cookie import USER_AGENT_MAX_LENGTH
@@ -98,9 +101,11 @@ def _build_limiter() -> FixedWindowLimiter:
 limiter = _build_limiter()
 
 
-async def enforce_rate_limit(request: Request) -> Response | None:
+async def enforce_rate_limit(
+    client_identity: Annotated[str, Depends(require_contact_client_ip)],
+) -> Response | None:
     """Count this request; return a `429` response when the caller is over budget."""
-    decision = limiter.check(client_ip(request))
+    decision = limiter.check(client_identity)
     if decision.allowed:
         return None
 
@@ -117,6 +122,7 @@ async def enforce_rate_limit(request: Request) -> Response | None:
 @router.post("/contact", response_model=ContactResponse, status_code=status.HTTP_200_OK)
 async def send_contact(
     request: Request,
+    client_identity: Annotated[str, Depends(require_contact_client_ip)],
     rate_limited: Annotated[Response | None, Depends(enforce_rate_limit)],
     session: Annotated[AsyncSession, Depends(get_session)],
     payload: ContactRequest,
@@ -129,8 +135,9 @@ async def send_contact(
         log_event(logger, logging.INFO, "contact_honeypot")
         return ContactResponse(success=True, message=_SUCCESS_MESSAGE)
 
+    request_id = new_request_id()
     subject = payload.subject or contact_service.derive_subject(payload.name)
-    ip_hash = client_ip_hash(client_ip(request))
+    ip_hash = client_ip_hash(client_identity)
     user_agent = (request.headers.get("user-agent") or "")[:USER_AGENT_MAX_LENGTH] or None
 
     # Store first. A missing or unreachable database is a dependency problem —
@@ -152,7 +159,8 @@ async def send_contact(
             logging.ERROR,
             "contact_storage_failed",
             error=type(exc).__name__,
-            exception=str(exc),
+            operation="insert",
+            request_id=request_id,
         )
         raise HTTPException(status_code=503, detail=_CONTACT_UNAVAILABLE) from exc
 
@@ -165,8 +173,16 @@ async def send_contact(
     except RuntimeError as exc:
         # Misconfiguration (missing RESEND_API_KEY). Log loud, mark the row, and
         # answer with the same generic 502 as a transient failure.
-        log_event(logger, logging.ERROR, "contact_misconfigured", error=str(exc))
-        await _mark_failed(session, record)
+        log_event(
+            logger,
+            logging.ERROR,
+            "contact_misconfigured",
+            error=type(exc).__name__,
+            provider="resend",
+            operation="send",
+            request_id=request_id,
+        )
+        await _mark_failed(session, record, request_id)
         raise HTTPException(status_code=502, detail=_RESEND_UNAVAILABLE) from exc
     except httpx.HTTPError as exc:
         log_event(
@@ -174,9 +190,11 @@ async def send_contact(
             logging.ERROR,
             "contact_send_failed",
             error=type(exc).__name__,
-            exception=str(exc),
+            provider="resend",
+            operation="send",
+            request_id=request_id,
         )
-        await _mark_failed(session, record)
+        await _mark_failed(session, record, request_id)
         raise HTTPException(status_code=502, detail=_SEND_FAILED) from exc
 
     await contact_service.mark_delivery(session, record, "sent")
@@ -191,7 +209,9 @@ async def send_contact(
     return ContactResponse(success=True, message=_SUCCESS_MESSAGE)
 
 
-async def _mark_failed(session: AsyncSession, record: object) -> None:
+async def _mark_failed(
+    session: AsyncSession, record: object, request_id: str
+) -> None:
     """Flip the row to `failed`; keep going even if that write itself fails.
 
     The row is already committed as `pending`, so an outage here loses nothing —
@@ -205,5 +225,6 @@ async def _mark_failed(session: AsyncSession, record: object) -> None:
             logging.ERROR,
             "contact_failed_update_failed",
             error=type(exc).__name__,
-            exception=str(exc),
+            operation="mark_failed",
+            request_id=request_id,
         )

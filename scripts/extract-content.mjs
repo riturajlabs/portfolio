@@ -31,6 +31,10 @@ import * as siIcons from "react-icons/si";
 import { createServer } from "vite";
 
 import { ICON_KEYS } from "../src/components/iconKeys.js";
+import {
+  normalizeExternalUrl,
+  normalizeImageUrl,
+} from "../src/lib/urlContract.js";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(scriptDir, "..");
@@ -39,7 +43,6 @@ const EXPECTED_RESUME = "/Ritu_Raj_Full_Stack_Developer_Resume.pdf";
 
 const SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const IMAGE_PATTERN = /^\/images\/projects\/[a-z0-9-]+\.webp$/;
-const HTTP_PATTERN = /^https?:\/\//;
 
 // `project` CHECKs from `alembic/versions/0001_initial.py`.
 const SLUG_MAX = 80;
@@ -118,11 +121,21 @@ function assertNonEmptyString(value, where) {
   return value;
 }
 
-function assertHttpUrl(value, where) {
-  if (value != null && value !== "" && !HTTP_PATTERN.test(value)) {
-    fail(`${where}: must start with http:// or https:// — got ${JSON.stringify(value)}`);
+function canonicalHttpUrl(value, where) {
+  if (value == null || value === "") return null;
+  const normalized = normalizeExternalUrl(value);
+  if (normalized === null) {
+    fail(`${where}: must be a valid absolute http(s) URL`);
   }
-  return value ?? null;
+  return normalized;
+}
+
+function canonicalImageUrl(value, where) {
+  const normalized = normalizeImageUrl(value);
+  if (normalized === null) {
+    fail(`${where}: must be a valid project image URL`);
+  }
+  return normalized;
 }
 
 // Enough of the WebP container spec to recover the canvas size, identical to
@@ -374,7 +387,11 @@ try {
     fail("profile.roles must be a non-empty array");
   }
 
-  const social = { github: profile.social.github, linkedin: profile.social.linkedin, email: profile.social.email };
+  const social = {
+    github: canonicalHttpUrl(profile.social.github, "profile.social.github"),
+    linkedin: canonicalHttpUrl(profile.social.linkedin, "profile.social.linkedin"),
+    email: profile.social.email,
+  };
 
   const profilePayload = {
     name: assertNonEmptyString(profile.name, "profile.name"),
@@ -398,8 +415,12 @@ try {
   if (socials.length !== SOCIAL_KEYS.length) {
     fail(`socials.js: expected ${SOCIAL_KEYS.length} entries, found ${socials.length}`);
   }
-  if (socials[0]?.url !== social.github) fail("socials.js GitHub URL drifted from profile.social.github");
-  if (socials[1]?.url !== social.linkedin) fail("socials.js LinkedIn URL drifted from profile.social.linkedin");
+  if (canonicalHttpUrl(socials[0]?.url, "socials.js GitHub URL") !== social.github) {
+    fail("socials.js GitHub URL drifted from profile.social.github");
+  }
+  if (canonicalHttpUrl(socials[1]?.url, "socials.js LinkedIn URL") !== social.linkedin) {
+    fail("socials.js LinkedIn URL drifted from profile.social.linkedin");
+  }
   if (socials[2]?.url !== `mailto:${social.email}`) fail("socials.js email drifted from profile.social.email");
 
   // ---- about (About.jsx constants) -----------------------------
@@ -470,8 +491,8 @@ try {
     project.techStack.forEach((tech, i) =>
       assertNonEmptyString(tech, `${where}.techStack[${i}]`)
     );
-    assertHttpUrl(project.live, `${where}.live`);
-    assertHttpUrl(project.github, `${where}.github`);
+    const live = canonicalHttpUrl(project.live, `${where}.live`);
+    const github = canonicalHttpUrl(project.github, `${where}.github`);
 
     const item = {
       slug,
@@ -489,9 +510,9 @@ try {
       indexable: project.indexable !== false,
       status: "published",
       display_order: index,
-      live: project.live ?? null,
-      github: project.github ?? null,
-      caseStudy: null,
+      live,
+      github,
+      caseStudy: null, // CMS-owned; the source project modules do not contain this field.
       seoTitle,
       seoDescription,
     };
@@ -552,7 +573,7 @@ try {
       icon: certificate.icon ?? null,
       issued_on: null,
       credential_id: null,
-      credential_url: assertHttpUrl(certificate.credential, `${where}.credential`),
+      credential_url: canonicalHttpUrl(certificate.credential, `${where}.credential`),
       display_order: index,
     };
     assertExactKeys(item, CERTIFICATION_KEYS, `snapshot certification "${item.title}"`);
@@ -585,7 +606,11 @@ try {
   };
 
   const sameAs = [social.github, social.linkedin].filter(Boolean);
-  if (JSON.stringify(seo.sameAs) !== JSON.stringify(sameAs)) {
+  if (!Array.isArray(seo.sameAs)) fail("seo.js sameAs must be an array of HTTP(S) URLs");
+  const sourceSameAs = seo.sameAs.map((value, index) =>
+    canonicalHttpUrl(value, `seo.js sameAs[${index}]`)
+  );
+  if (JSON.stringify(sourceSameAs) !== JSON.stringify(sameAs)) {
     fail(
       "seo.js sameAs has drifted from profile.social — the payload derives " +
       "sameAs from social, so the two must agree"
@@ -598,7 +623,7 @@ try {
     description: seo.description,
     keywords: seo.keywords,
     author: seo.author,
-    image: seo.image,
+    image: canonicalImageUrl(seo.image, "seo.js image"),
     imageAlt: seo.imageAlt,
     twitterCard: seo.twitterCard,
     twitterSite: seo.twitterSite ?? null,
@@ -630,6 +655,9 @@ try {
     seo: seoPayload,
     _migration: {
       tool: "scripts/extract-content.mjs",
+      ownership: {
+        "projects[].caseStudy": "cms",
+      },
       sources: [
         "src/data/projects.js",
         "src/data/profile.js",

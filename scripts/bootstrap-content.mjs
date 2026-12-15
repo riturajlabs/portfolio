@@ -21,9 +21,11 @@
  *   ADMIN_EMAIL            required  the first administrator's email
  *   ADMIN_PASSWORD         required  ≥12 characters; not logged, not stored
  *   ADMIN_BOOTSTRAP_TOKEN  required  ≥32 characters; must equal the backend's
- *   CONTENT_API_URL        endpoint  full `.../api/content` URL or bare origin;
- *                                    also read by the build and `ai_service`
- *   BOOTSTRAP_URL          optional  overrides CONTENT_API_URL entirely
+ *   CONTENT_API_URL        endpoint  full `.../api/content` URL; also read by
+ *                                    the build and `ai_service`
+ *
+ *   BOOTSTRAP_URL          optional  validated full /api/admin/bootstrap URL;
+ *                                    HTTPS for non-loopback hosts only
  *   BOOTSTRAP_SNAPSHOT     optional  snapshot path (default
  *                                    `.cache/content-snapshot.json`)
  *
@@ -41,6 +43,11 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import {
+  resolveBootstrapUrl,
+  safeBootstrapTarget,
+} from "../src/lib/bootstrapUrl.js";
+
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const MIN_TOKEN_LENGTH = 32;
 const MIN_PASSWORD_LENGTH = 12;
@@ -54,20 +61,17 @@ const usage = (message) => {
   process.exit(2);
 };
 
-const endpoint = () => {
-  const explicit = process.env.BOOTSTRAP_URL?.trim();
-  if (explicit) return explicit.replace(/\/+$/, "");
-  const base = (process.env.CONTENT_API_URL ?? "").trim();
-  if (!base) {
-    usage("set CONTENT_API_URL (or BOOTSTRAP_URL) to your backend, e.g. https://portfolio-api-j7xc.onrender.com");
+const endpoint = (env = process.env) => {
+  try {
+    return resolveBootstrapUrl(env);
+  } catch (error) {
+    usage(error.message);
   }
-  const origin = base.replace(/\/+$/, "").replace(/\/api\/content$/, "");
-  return `${origin}/api/admin/bootstrap`;
 };
 
-const readSnapshot = async () => {
-  const snapshotPath = process.env.BOOTSTRAP_SNAPSHOT?.trim()
-    ? path.resolve(process.env.BOOTSTRAP_SNAPSHOT.trim())
+const readSnapshot = async (env = process.env) => {
+  const snapshotPath = env.BOOTSTRAP_SNAPSHOT?.trim()
+    ? path.resolve(env.BOOTSTRAP_SNAPSHOT.trim())
     : path.join(REPO_ROOT, ".cache", "content-snapshot.json");
   let raw;
   try {
@@ -109,10 +113,14 @@ const explain = (status) => {
   }
 };
 
-const main = async () => {
-  const email = process.env.ADMIN_EMAIL?.trim();
-  const password = process.env.ADMIN_PASSWORD ?? "";
-  const token = process.env.ADMIN_BOOTSTRAP_TOKEN ?? "";
+const main = async ({
+  env = process.env,
+  fetchImpl = fetch,
+  snapshot,
+} = {}) => {
+  const email = env.ADMIN_EMAIL?.trim();
+  const password = env.ADMIN_PASSWORD ?? "";
+  const token = env.ADMIN_BOOTSTRAP_TOKEN ?? "";
 
   if (!email) usage("ADMIN_EMAIL is required");
   if (!password) usage("ADMIN_PASSWORD is required");
@@ -124,16 +132,17 @@ const main = async () => {
     usage(`ADMIN_BOOTSTRAP_TOKEN must be at least ${MIN_TOKEN_LENGTH} characters`);
   }
 
-  const url = endpoint();
-  const content = await readSnapshot();
+  const url = endpoint(env);
+  const content = snapshot !== undefined ? snapshot : await readSnapshot(env);
 
-  console.log(`[bootstrap] POST ${url}`);
+  console.log(`[bootstrap] POST ${safeBootstrapTarget(url)}`);
   console.log("[bootstrap] sending administrator email + content snapshot (no secrets printed)");
 
   let response;
   try {
-    response = await fetch(url, {
+    response = await fetchImpl(url, {
       method: "POST",
+      redirect: "error",
       headers: {
         "content-type": "application/json",
         accept: "application/json",
@@ -147,7 +156,7 @@ const main = async () => {
     });
   } catch (error) {
     console.error(
-      `[bootstrap] cannot reach ${url} (${error.cause?.code ?? error.message}) — ` +
+      `[bootstrap] cannot reach the validated endpoint (${error.cause?.code ?? error.name}) — ` +
         "is the backend deployed and awake?"
     );
     process.exit(3);
@@ -184,4 +193,8 @@ const main = async () => {
   process.exit(0);
 };
 
-await main();
+export { main };
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await main();
+}

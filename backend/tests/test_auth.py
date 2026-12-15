@@ -78,7 +78,13 @@ async def test_login_sets_an_httponly_strict_session_cookie(
 @pytest.mark.parametrize("environment", ["staging", "production"])
 def test_the_session_cookie_is_secure_outside_development(environment: str) -> None:
     """§3.3 requires `Secure`; it is present in staging as well as production."""
-    settings = Settings(DATABASE_URL="postgresql://u:p@localhost/db", ENVIRONMENT=environment)
+    settings = Settings(
+        DATABASE_URL="postgresql://u:p@localhost/db",
+        ENVIRONMENT=environment,
+        CONTACT_REQUIRE_SIGNED_EDGE_IDENTITY=True,
+        CONTACT_EDGE_KEY_ID="k1",
+        CONTACT_EDGE_SIGNING_KEYS='{"k1":"dGVzdC1zZWNyZXQtdGVzdC1zZWNyZXQtdGVzdC1zZWNyZXQ"}',
+    )
     response = Response()
 
     set_session_cookie(response, "token", settings)

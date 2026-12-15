@@ -15,8 +15,11 @@ from __future__ import annotations
 
 import httpx
 import pytest
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
 
 from app.config import Settings
+from app.routes.github import router as github_router
 from app.services import github as github_service
 
 
@@ -119,8 +122,12 @@ PROFILE = {
     "login": "riturajlabs",
     "name": "Ritu Raj",
     "avatar_url": "https://avatars.githubusercontent.com/u/1",
+    "html_url": "https://github.com/riturajlabs",
+    "bio": "Full-stack developer",
     "public_repos": 5,
     "followers": 42,
+    "following": 13,
+    "company": "Should not be proxied",
 }
 REPOSITORIES = [
     {
@@ -129,9 +136,241 @@ REPOSITORIES = [
         "html_url": "https://github.com/riturajlabs/portfolio",
         "description": "The site",
         "stargazers_count": 3,
+        "forks_count": 2,
         "language": "JavaScript",
+        "topics": ["react", "fastapi"],
+        "fork": False,
+        "pushed_at": "2026-11-20T10:00:00Z",
+        "updated_at": "2026-11-21T10:00:00Z",
+        "owner": {"login": "Should not be proxied"},
     }
 ]
+EXPECTED_PROFILE = {key: value for key, value in PROFILE.items() if key != "company"}
+EXPECTED_REPOSITORIES = [
+    {key: value for key, value in REPOSITORIES[0].items() if key != "owner"}
+]
+
+PROFILE_KEYS = {
+    "login",
+    "name",
+    "avatar_url",
+    "html_url",
+    "bio",
+    "public_repos",
+    "followers",
+    "following",
+}
+REPOSITORY_KEYS = {
+    "id",
+    "name",
+    "html_url",
+    "description",
+    "stargazers_count",
+    "forks_count",
+    "language",
+    "topics",
+    "fork",
+    "pushed_at",
+    "updated_at",
+}
+FRONTEND_PROFILE_KEYS = {
+    "login",
+    "name",
+    "avatar_url",
+    "html_url",
+    "bio",
+    "public_repos",
+    "followers",
+    "following",
+}
+FRONTEND_REPOSITORY_KEYS = {"name", "pushed_at"}
+
+
+def _contract_app(
+    monkeypatch,
+    *,
+    responses: list[FakeResponse] | None = None,
+    error: Exception | None = None,
+) -> FastAPI:
+    app = FastAPI()
+    app.include_router(github_router)
+    _stub_httpx(monkeypatch, responses=responses, error=error)
+    return app
+
+
+async def _get_contract(monkeypatch, **kwargs) -> httpx.Response:
+    app = _contract_app(monkeypatch, **kwargs)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        return await client.get("/api/github")
+
+
+async def test_contract_required_fields_and_types(monkeypatch) -> None:
+    response = await _get_contract(
+        monkeypatch,
+        responses=[
+            FakeResponse(200, json_payload=PROFILE, path="/users/riturajlabs"),
+            FakeResponse(200, json_payload=REPOSITORIES, path="/repos?"),
+        ],
+    )
+    body = response.json()
+
+    assert response.status_code == 200
+    assert set(body) == {"profile", "repositories", "cached"}
+    assert set(body["profile"]) == PROFILE_KEYS
+    assert isinstance(body["profile"]["login"], str)
+    assert isinstance(body["profile"]["avatar_url"], str)
+    assert isinstance(body["profile"]["html_url"], str)
+    for field in ("public_repos", "followers", "following"):
+        assert type(body["profile"][field]) is int
+
+    assert len(body["repositories"]) == 1
+    assert set(body["repositories"][0]) == REPOSITORY_KEYS
+    repository = body["repositories"][0]
+    assert isinstance(repository["name"], str)
+    assert isinstance(repository["html_url"], str)
+    assert type(repository["id"]) is int
+    assert type(repository["stargazers_count"]) is int
+    assert type(repository["forks_count"]) is int
+    assert type(repository["fork"]) is bool
+    assert isinstance(repository["topics"], list)
+    assert all(isinstance(topic, str) for topic in repository["topics"])
+    assert type(body["cached"]) is bool
+
+
+async def test_contract_optional_and_default_fields(monkeypatch) -> None:
+    minimal_profile = {
+        "login": "riturajlabs",
+        "avatar_url": "https://avatars.githubusercontent.com/u/1",
+        "html_url": "https://github.com/riturajlabs",
+    }
+    minimal_repository = {
+        "id": 7,
+        "name": "portfolio",
+        "html_url": "https://github.com/riturajlabs/portfolio",
+    }
+    response = await _get_contract(
+        monkeypatch,
+        responses=[
+            FakeResponse(200, json_payload=minimal_profile, path="/users/riturajlabs"),
+            FakeResponse(200, json_payload=[minimal_repository], path="/repos?"),
+        ],
+    )
+    body = response.json()
+
+    assert body["profile"]["name"] is None
+    assert body["profile"]["bio"] is None
+    assert body["profile"]["public_repos"] == 0
+    assert body["profile"]["followers"] == 0
+    assert body["profile"]["following"] == 0
+
+    repository = body["repositories"][0]
+    assert repository["description"] is None
+    assert repository["language"] is None
+    assert repository["pushed_at"] is None
+    assert repository["updated_at"] is None
+    assert repository["stargazers_count"] == 0
+    assert repository["forks_count"] == 0
+    assert repository["fork"] is False
+    assert repository["topics"] == []
+
+
+async def test_contract_does_not_expose_unwanted_upstream_fields(monkeypatch) -> None:
+    dirty_profile = {
+        **PROFILE,
+        "node_id": "MDQ6VXNlcjE=",
+        "gravatar_id": "",
+        "url": "https://api.github.com/users/riturajlabs",
+        "events_url": "https://api.github.com/users/riturajlabs/events{/privacy}",
+        "type": "User",
+        "site_admin": False,
+    }
+    dirty_repository = {
+        **REPOSITORIES[0],
+        "node_id": "MDEwOlJlcG9zaXRvcnkx",
+        "private": False,
+        "size": 2048,
+        "license": {"key": "mit"},
+        "permissions": {"admin": True},
+    }
+    response = await _get_contract(
+        monkeypatch,
+        responses=[
+            FakeResponse(200, json_payload=dirty_profile, path="/users/riturajlabs"),
+            FakeResponse(200, json_payload=[dirty_repository], path="/repos?"),
+        ],
+    )
+    body = response.json()
+
+    assert set(body["profile"]) == PROFILE_KEYS
+    assert set(body["repositories"][0]) == REPOSITORY_KEYS
+    for unwanted in ("node_id", "gravatar_id", "url", "events_url", "type", "site_admin"):
+        assert unwanted not in body["profile"]
+    for unwanted in ("node_id", "private", "size", "license", "permissions", "owner"):
+        assert unwanted not in body["repositories"][0]
+    assert "Should not be proxied" not in response.text
+
+
+async def test_contract_keeps_fields_used_by_frontend_consumers(monkeypatch) -> None:
+    response = await _get_contract(
+        monkeypatch,
+        responses=[
+            FakeResponse(200, json_payload=PROFILE, path="/users/riturajlabs"),
+            FakeResponse(200, json_payload=REPOSITORIES, path="/repos?"),
+        ],
+    )
+    body = response.json()
+
+    assert FRONTEND_PROFILE_KEYS <= set(body["profile"])
+    assert FRONTEND_REPOSITORY_KEYS <= set(body["repositories"][0])
+    assert all(
+        isinstance(body["profile"][field], str)
+        for field in ("login", "name", "avatar_url", "html_url", "bio")
+        if body["profile"][field] is not None
+    )
+
+
+@pytest.mark.parametrize(
+    ("responses", "expected_status", "expected_body"),
+    [
+        (
+            [FakeResponse(403, text="API rate limit exceeded")],
+            429,
+            {"detail": "GitHub API rate limit reached."},
+        ),
+        (
+            [FakeResponse(404, text='{"message":"Not Found"}')],
+            404,
+            {"detail": "GitHub user not found."},
+        ),
+        (
+            [FakeResponse(500, text="secret upstream detail: token=abc123")],
+            500,
+            {"detail": "GitHub API error. Please try again later."},
+        ),
+        (
+            [FakeResponse(401, text="Bad credentials")],
+            401,
+            {"detail": "GitHub API error. Please try again later."},
+        ),
+    ],
+)
+async def test_contract_error_responses_unchanged(
+    monkeypatch, responses, expected_status, expected_body
+) -> None:
+    response = await _get_contract(monkeypatch, responses=responses)
+
+    assert response.status_code == expected_status
+    assert response.json() == expected_body
+    assert "secret upstream detail" not in response.text
+    assert "token=abc123" not in response.text
+    assert "Bad credentials" not in response.text
+
+
+async def test_contract_network_error_response_unchanged(monkeypatch) -> None:
+    response = await _get_contract(monkeypatch, error=httpx.ConnectError("boom"))
+
+    assert response.status_code == 502
+    assert response.json() == {"detail": "Unable to reach GitHub. Please try again later."}
 
 
 async def test_endpoint_shape_and_cached_flag(client, monkeypatch) -> None:
@@ -147,8 +386,8 @@ async def test_endpoint_shape_and_cached_flag(client, monkeypatch) -> None:
 
     assert first.status_code == 200
     body = first.json()
-    assert body["profile"] == PROFILE
-    assert body["repositories"] == REPOSITORIES
+    assert body["profile"] == EXPECTED_PROFILE
+    assert body["repositories"] == EXPECTED_REPOSITORIES
     assert body["cached"] is False
 
     second = await client.get("/api/github")

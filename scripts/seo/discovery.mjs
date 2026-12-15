@@ -9,11 +9,10 @@
 //   dist/robots.txt
 //   dist/llms.txt
 //
-// This module is deliberately pure: no fs, no network, no imports
-// from src/. Every function takes already-resolved primitives and
-// returns a string. That keeps the format logic unit-testable and
-// lets the future-content test drive it with synthetic project data
-// without ever touching the real projects.js.
+// This module is deliberately I/O-free: every function takes
+// already-resolved primitives and returns a string. That keeps the
+// format logic unit-testable and lets the future-content test drive it
+// with synthetic project data without ever touching real storage.
 //
 // Nothing here hardcodes a project slug. The slug list only ever
 // arrives through the `projects` array it is handed, so adding a
@@ -22,7 +21,8 @@
 // I/O and validation live in scripts/generate-seo-discovery.mjs.
 // =========================================================
 
-
+import { isEmailAddress } from "../../src/lib/urlContract.js";
+import { assertStaticSeoUrl } from "../../src/lib/staticSeoUrl.js";
 
 // =========================================================
 //// XML ESCAPING
@@ -241,6 +241,8 @@ export function buildRobotsTxt({ sitemaps }) {
  * file used to carry.
  */
 export function buildLlmsTxt({ identity, projects, resumeUrl, sitemaps }) {
+    const email = isEmailAddress(identity.email) ? identity.email : null;
+
     const siteLines = [
         `- Homepage: ${identity.homepageUrl}`,
         ...sitemaps.map((url, index) => {
@@ -299,7 +301,7 @@ export function buildLlmsTxt({ identity, projects, resumeUrl, sitemaps }) {
         ``,
         `- GitHub: ${identity.github}`,
         `- LinkedIn: ${identity.linkedin}`,
-        `- Email: ${identity.email}`,
+        ...(email ? [`- Email: ${email}`] : []),
         ``,
         `## Resume`,
         ``,
@@ -344,6 +346,11 @@ export function resolveDiscoveryInputs({
     toAbsoluteUrl,
     toProjectUrl,
 }) {
+    const canonicalSiteUrl = assertStaticSeoUrl(siteUrl, "discovery siteUrl");
+    if (canonicalSiteUrl !== siteUrl) {
+        throw new Error("discovery siteUrl must use the canonical origin form.");
+    }
+
     const selected = projects.filter((project) => project.indexable !== false);
 
     const sitemapUrls = [

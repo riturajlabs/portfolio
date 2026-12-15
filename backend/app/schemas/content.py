@@ -40,6 +40,13 @@ from pydantic import (
     model_validator,
 )
 
+from app.schemas.url_contract import (
+    is_email_address,
+    normalize_external_url,
+    normalize_image_url,
+    normalize_resume_url,
+)
+
 _STRICT = ConfigDict(extra="forbid")
 
 _CASE_STUDY_MAX_BYTES = 32 * 1024
@@ -69,14 +76,9 @@ _CASE_STUDY_WHITESPACE_CLASS = (
     "\u205f"
     "\u3000"
 )
-_CASE_STUDY_WHITESPACE_RE = re.compile(f"[{_CASE_STUDY_WHITESPACE_CLASS}]")
 _BARE_URL_RE = re.compile(
     f"^https?://[^{_CASE_STUDY_WHITESPACE_CLASS}]+$"
 )
-_HTTP_URL_RE = re.compile(
-    f"^https?://[^{_CASE_STUDY_WHITESPACE_CLASS}\"'<>]+$"
-)
-_FLAT_IMAGE_PATH_RE = re.compile(r"^/images/projects/[a-z0-9-]+\.webp$")
 _IMAGE_SRC_ERROR = (
     "src must be an absolute http(s) URL or /images/projects/<slug>.webp."
 )
@@ -115,11 +117,10 @@ def _optional_text(max_length: int, min_length: int = 1):
 
 
 def _required_http_url(value: str) -> str:
-    if _CASE_STUDY_WHITESPACE_RE.search(value) or not _HTTP_URL_RE.fullmatch(
-        value
-    ):
+    normalized = normalize_external_url(value)
+    if normalized is None:
         raise ValueError("Must be an absolute http(s) URL.")
-    return value
+    return normalized
 
 
 def _optional_http_url(value: str | None) -> str | None:
@@ -129,17 +130,38 @@ def _optional_http_url(value: str | None) -> str | None:
 
 
 def _image_src(value: str) -> str:
-    if _CASE_STUDY_WHITESPACE_RE.search(value) or not (
-        _FLAT_IMAGE_PATH_RE.fullmatch(value)
-        or _HTTP_URL_RE.fullmatch(value)
-    ):
+    normalized = normalize_image_url(value)
+    if normalized is None:
         raise ValueError(_IMAGE_SRC_ERROR)
+    return normalized
+
+
+def _resume_url(value: str) -> str:
+    normalized = normalize_resume_url(value)
+    if normalized is None:
+        raise ValueError("Must be a resume URL or a safe internal path.")
+    return normalized
+
+
+def _email_address(value: str) -> str:
+    if not is_email_address(value):
+        raise ValueError("Must be a bare email address.")
     return value
+
+
+def _same_as_urls(value: list[str]) -> list[str]:
+    normalized_values = [normalize_external_url(item) for item in value]
+    if any(item is None for item in normalized_values):
+        raise ValueError("sameAs must contain absolute http(s) URLs.")
+    return [item for item in normalized_values if item is not None]
 
 
 _HttpUrl = Annotated[str, AfterValidator(_required_http_url)]
 _OptionalHttpUrl = Annotated[str | None, AfterValidator(_optional_http_url)]
 _ImageSrc = Annotated[str, AfterValidator(_image_src)]
+_ResumeUrl = Annotated[str, AfterValidator(_resume_url)]
+_EmailAddress = Annotated[str, AfterValidator(_email_address)]
+_SameAs = Annotated[list[str], AfterValidator(_same_as_urls)]
 
 
 def _date_endpoint(value: str, *, is_end: bool) -> tuple[int, int]:
@@ -163,9 +185,9 @@ class Social(BaseModel):
 
     model_config = _STRICT
 
-    github: str
-    linkedin: str
-    email: str
+    github: _HttpUrl
+    linkedin: _HttpUrl
+    email: _EmailAddress
 
 
 class Profile(BaseModel):
@@ -181,7 +203,7 @@ class Profile(BaseModel):
     internshipText: str | None = None
     description: str | None = None
     location: str | None = None
-    resume: str
+    resume: _ResumeUrl
     stats: list[Stat] = Field(default_factory=list)
     social: Social
 
@@ -464,8 +486,8 @@ class Project(BaseModel):
     indexable: bool = True
     status: str
     display_order: int = 0
-    live: str | None = None
-    github: str | None = None
+    live: _OptionalHttpUrl = None
+    github: _OptionalHttpUrl = None
     seoTitle: str
     seoDescription: str
 
@@ -505,7 +527,7 @@ class Certification(BaseModel):
     icon: str | None = None
     issued_on: str | None = None
     credential_id: str | None = None
-    credential_url: str | None = None
+    credential_url: _OptionalHttpUrl = None
     display_order: int = 0
 
 
@@ -557,7 +579,7 @@ class Seo(BaseModel):
     description: str
     keywords: list[str] = Field(default_factory=list)
     author: str
-    image: str
+    image: _ImageSrc
     imageAlt: str
     twitterCard: str
     twitterSite: str | None = None
@@ -565,7 +587,7 @@ class Seo(BaseModel):
     type: str
     robots: Robots = Field(default_factory=Robots)
     person: Person
-    sameAs: list[str] = Field(default_factory=list)
+    sameAs: _SameAs = Field(default_factory=list)
 
 
 class Meta(BaseModel):

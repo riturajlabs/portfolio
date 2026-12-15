@@ -1,19 +1,20 @@
 // U4 FE-9 regression (docs/PORTFOLIO_UPGRADE.md §7 U4): the Navbar
 // must (a) expose the mobile toggle's open/closed state
 // (`aria-expanded` + `aria-controls`), (b) mark the active nav link
-// with `aria-current`, (c) ship a nav entry for the `#github` section
-// so scroll-spy can never activate an id with no corresponding link,
-// and (d) keep the icon-only controls at a ≥44×44 tap target
-// (docs/DESIGN_SYSTEM.md §8). These are the accessibility facts U4
-// fixes at source; the axe gate (with `svg-img-alt` now removed from
-// the allowlist) guards them end to end. U4 also repaints active/hover
-// nav text (e): `--primary` as text is only 3.45:1 on the dark
-// background, so those states must come from the link tokens.
+// with `aria-current`, (c) keep scroll-spy observations limited to
+// sections that have a primary nav link so #github or #certifications
+// cannot orphan aria-current, and (d) keep the icon-only controls at a
+// ≥44×44 tap target (docs/DESIGN_SYSTEM.md §8). These are the
+// accessibility facts U4 fixes at source; the axe gate (with
+// `svg-img-alt` now removed from the allowlist) guards them end to
+// end. U4 also repaints active/hover nav text (e): `--primary` as text
+// is only 3.45:1 on the dark background, so those states must come
+// from the link tokens.
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import Navbar from "./Navbar";
 import ThemeProvider from "../../context/ThemeContext";
@@ -24,6 +25,17 @@ function renderNavbar() {
             <Navbar />
         </ThemeProvider>
     );
+}
+
+function stubIntersectionObserver(onObserve = () => {}) {
+    class IntersectionObserverStub {
+        observe(target) {
+            onObserve(target);
+        }
+        unobserve() {}
+        disconnect() {}
+    }
+    vi.stubGlobal("IntersectionObserver", IntersectionObserverStub);
 }
 
 describe("Navbar (U4 FE-9)", () => {
@@ -56,17 +68,23 @@ describe("Navbar (U4 FE-9)", () => {
         ).toBeInTheDocument();
     });
 
-    it("renders a nav link for every section id, including #github", () => {
+    it("keeps the primary nav to the five top-level anchors", () => {
         renderNavbar();
 
         const nav = screen.getByRole("navigation");
-        const hrefs = [...nav.querySelectorAll("a[href^='#']")].map((a) =>
+        const hrefs = [...nav.querySelectorAll(".nav-links a")].map((a) =>
             a.getAttribute("href")
         );
 
-        // #github is the id GithubStats renders; it previously had no
-        // nav entry, so scroll-spy could activate an id with no link.
-        expect(hrefs).toContain("#github");
+        expect(hrefs).toEqual([
+            "#home",
+            "#about",
+            "#skills",
+            "#projects",
+            "#contact",
+        ]);
+        expect(hrefs).not.toContain("#github");
+        expect(hrefs).not.toContain("#blog");
     });
 
     it("marks the active link with aria-current, absent on inactive links", async () => {
@@ -85,6 +103,64 @@ describe("Navbar (U4 FE-9)", () => {
         const aboutLinks = screen.getAllByRole("link", { name: "About" });
         for (const link of aboutLinks) {
             expect(link).not.toHaveAttribute("aria-current");
+        }
+    });
+
+    it("observes only the sections represented by primary nav links", () => {
+        const observedIds = [];
+        stubIntersectionObserver((target) => observedIds.push(target.id));
+
+        const sections = [
+            "home",
+            "about",
+            "skills",
+            "projects",
+            "github",
+            "certifications",
+            "contact",
+        ].map((id) => {
+            const section = document.createElement("section");
+            section.id = id;
+            document.body.appendChild(section);
+            return section;
+        });
+
+        try {
+            renderNavbar();
+
+            expect(observedIds).toEqual([
+                "home",
+                "about",
+                "skills",
+                "projects",
+                "contact",
+            ]);
+        } finally {
+            sections.forEach((section) => section.remove());
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it("does not activate an orphan section hash in the nav", () => {
+        const originalHash = window.location.hash;
+        const section = document.createElement("section");
+        section.id = "github";
+        document.body.appendChild(section);
+        stubIntersectionObserver();
+
+        try {
+            renderNavbar();
+            window.history.replaceState({}, "", "#github");
+            fireEvent(window, new Event("hashchange"));
+
+            const homeLinks = screen.getAllByRole("link", { name: "Home" });
+            for (const link of homeLinks) {
+                expect(link).toHaveAttribute("aria-current", "page");
+            }
+        } finally {
+            window.history.replaceState({}, "", originalHash || "/");
+            section.remove();
+            vi.unstubAllGlobals();
         }
     });
 
@@ -129,5 +205,75 @@ describe("Navbar (U4 FE-9)", () => {
         // No nav rule may set a text colour from the brand colour. The
         // lookbehind keeps `background-color: var(--primary)` fills legal.
         expect(css).not.toMatch(/(?<!-)color:\s*var\(--primary/);
+    });
+});
+
+describe("Navbar (resume isolation)", () => {
+    afterEach(() => {
+        vi.unstubAllGlobals();
+        vi.doUnmock("../../lib/publicContent");
+        vi.resetModules();
+    });
+
+    async function renderNavbarWith({ resume, vercelEnv = "" }) {
+        vi.resetModules();
+        vi.stubGlobal("__VERCEL_ENV__", vercelEnv);
+        vi.doMock("../../lib/publicContent", () => ({
+            profile: {
+                name: "Test Developer",
+                resume,
+            },
+        }));
+
+        const [{ default: FreshNavbar }, { default: FreshThemeProvider }] = await Promise.all([
+            import("./Navbar"),
+            import("../../context/ThemeContext"),
+        ]);
+
+        return render(
+            <FreshThemeProvider>
+                <FreshNavbar />
+            </FreshThemeProvider>
+        );
+    }
+
+    it("renders Production /api/resume in both desktop and mobile nav", async () => {
+        await renderNavbarWith({ resume: "/api/resume", vercelEnv: "production" });
+
+        expect(screen.getByRole("link", { name: "Resume" })).toHaveAttribute(
+            "href",
+            "/api/resume"
+        );
+
+        fireEvent.click(screen.getByRole("button", { name: "Open Menu" }));
+        expect(screen.getByRole("link", { name: "Download Resume" })).toHaveAttribute(
+            "href",
+            "/api/resume"
+        );
+    });
+
+    it.each([
+        "/api/resume",
+        "https://portfolio-api-j7xc.onrender.com/api/resume",
+        "https://riturajlabs.vercel.app/api/resume",
+        "javascript:alert(1)",
+    ])("omits resume links in Preview for %s", async (resume) => {
+        await renderNavbarWith({ resume, vercelEnv: "preview" });
+
+        expect(screen.queryByRole("link", { name: "Resume" })).toBeNull();
+        fireEvent.click(screen.getByRole("button", { name: "Open Menu" }));
+        expect(screen.queryByRole("link", { name: "Download Resume" })).toBeNull();
+    });
+
+    it.each([
+        "/Ritu_Raj_Full_Stack_Developer_Resume.pdf",
+        "https://cdn.example.com/resume.pdf",
+    ])("keeps safe resume link %s in Preview", async (resume) => {
+        await renderNavbarWith({ resume, vercelEnv: "preview" });
+
+        expect(screen.getByRole("link", { name: "Resume" })).toHaveAttribute(
+            "href",
+            resume
+        );
     });
 });

@@ -398,24 +398,6 @@ body {
     font-weight: 600;
 }
 
-.project-auth-notice {
-    margin-top: 1rem;
-    padding: 0.9rem 1rem;
-    border-radius: var(--radius-sm);
-    background: var(--primary-soft);
-    color: var(--text-secondary);
-    line-height: var(--lh-relaxed);
-}
-
-.project-auth-notice a {
-    display: inline-flex;
-    align-items: center;
-    min-height: 44px;
-    color: var(--link);
-    font-weight: 600;
-    text-decoration: underline;
-}
-
 .project-page-related-link:hover {
     color: var(--link-hover);
 }

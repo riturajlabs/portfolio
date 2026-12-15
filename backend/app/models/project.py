@@ -63,8 +63,10 @@ class Project(Base):
     __table_args__ = (
         CheckConstraint("slug ~ '^[a-z0-9]+(-[a-z0-9]+)*$'", name="slug_format"),
         CheckConstraint("char_length(slug) <= 80", name="slug_length"),
+        # 17-char path prefix + 80-char slug + 5-char suffix.
         CheckConstraint(
-            "image ~ '^/images/projects/[a-z0-9-]+\\.webp$' "
+            "(image ~ '^/images/projects/[a-z0-9]+(-[a-z0-9]+)*\\.webp$' "
+            "AND char_length(image) <= 102) "
             "OR image ~ '^https?://[^[:space:]\"<>]+$'",
             name="image_path",
         ),

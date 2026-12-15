@@ -542,7 +542,7 @@ async def test_valid_project_case_study_is_returned_as_normalized_camel_case(
     ],
     ids=["empty", "unsupported-version", "unknown-key", "invalid-nested-field"],
 )
-async def test_invalid_stored_case_study_degrades_only_that_project(
+async def test_invalid_stored_case_study_fails_public_content_request(
     client: AsyncClient,
     engine: AsyncEngine,
     caplog: pytest.LogCaptureFixture,
@@ -553,24 +553,21 @@ async def test_invalid_stored_case_study_degrades_only_that_project(
     await _insert_project(engine, slug="healthy-case-study", case_study=VALID_CASE_STUDY)
 
     caplog.clear()
-    with caplog.at_level(logging.WARNING, logger="app.content"):
+    with caplog.at_level(logging.ERROR, logger="app.content"):
         response = await client.get("/api/content")
 
-    assert response.status_code == 200
-    projects = {project["slug"]: project for project in response.json()["projects"]}
-    assert projects["broken-case-study"]["caseStudy"] is None
-    assert projects["healthy-case-study"]["caseStudy"] is not None
+    assert response.status_code == 500
+    assert response.json() == {"detail": "Internal server error."}
     assert "DO_NOT_LOG_CASE_STUDY" not in caplog.text
 
-    warnings = [
+    invalid_events = [
         record
         for record in caplog.records
         if record.getMessage() == "public_case_study_invalid"
     ]
-    assert len(warnings) == 1
-    assert warnings[0].slug == "broken-case-study"
-    assert warnings[0].error == "ValidationError"
-    assert warnings[0].errors > 0
+    assert len(invalid_events) == 1
+    assert invalid_events[0].slug == "broken-case-study"
+    assert invalid_events[0].errors > 0
 
     async with engine.connect() as connection:
         stored = await connection.execute(

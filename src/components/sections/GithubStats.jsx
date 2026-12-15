@@ -17,7 +17,7 @@ const SAFE_PROFILE = {
     html_url: "https://github.com/riturajlabs",
     avatar_url: FALLBACK_AVATAR,
     login: "riturajlabs",
-    name: "Rituraj Labh",
+    name: "Ritu Raj",
 };
 
 function GithubStats() {

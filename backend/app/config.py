@@ -12,11 +12,13 @@ the dialect prefix the platform supplies. Render/Neon/Supabase commonly hand out
 
 from __future__ import annotations
 
+import json
+import re
 from functools import lru_cache
 from typing import Literal
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 Environment = Literal["development", "staging", "production"]
@@ -85,6 +87,7 @@ _WILDCARD_FORBIDDEN_ENVIRONMENTS = frozenset({"production", "staging"})
 # (`SECURITY.md` §3.6a). `x-forwarded-for` is deliberately absent: Cloudflare
 # *appends* to it, so the leftmost entry is caller-controlled.
 TRUSTED_PROXY_HEADERS = frozenset({"cf-connecting-ip"})
+_CONTACT_EDGE_KEY_ID = re.compile(r"^[A-Za-z0-9._-]{1,32}$")
 
 
 def normalise_database_url(url: str) -> str:
@@ -202,9 +205,11 @@ class Settings(BaseSettings):
     CONTACT_FROM_EMAIL: str = "onboarding@resend.dev"
     CONTACT_TO_EMAIL: str = "riturajlabs@outlook.com"
 
-    # `API.md` §8: contact is public and conservative at 5/minute per IP.
+    # `API.md` §8: contact is limited to 5 requests per client identity per minute.
     CONTACT_RATE_LIMIT: int = Field(default=5, ge=1)
     CONTACT_RATE_WINDOW_SECONDS: int = Field(default=60, ge=1)
+    CONTACT_REQUIRE_SIGNED_EDGE_IDENTITY: bool = False
+    CONTACT_EDGE_SIGNING_KEYS: SecretStr = Field(default=SecretStr(""), repr=False)
 
     # Phase 8 — `GET /api/github`. Same names `ai_service` used (`API.md` §2.2).
     # Empty by default; without `GITHUB_USERNAME` the proxy answers 404, exactly
@@ -456,6 +461,31 @@ class Settings(BaseSettings):
             )
         return header
 
+    @field_validator("CONTACT_EDGE_SIGNING_KEYS")
+    @classmethod
+    def _validate_contact_edge_signing_keys(cls, value: SecretStr) -> SecretStr:
+        raw = value.get_secret_value().strip()
+        if not raw:
+            return SecretStr("")
+        try:
+            keys = json.loads(raw)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("CONTACT_EDGE_SIGNING_KEYS must be a JSON object.") from exc
+        if not isinstance(keys, dict) or not keys:
+            raise ValueError("CONTACT_EDGE_SIGNING_KEYS must be a non-empty JSON object.")
+        for key_id, secret in keys.items():
+            if (
+                not isinstance(key_id, str)
+                or not _CONTACT_EDGE_KEY_ID.fullmatch(key_id)
+                or not isinstance(secret, str)
+                or len(secret.encode("utf-8")) < 32
+            ):
+                raise ValueError(
+                    "CONTACT_EDGE_SIGNING_KEYS must map valid key IDs to secrets "
+                    "of at least 32 bytes."
+                )
+        return SecretStr(raw)
+
     @field_validator("LOG_LEVEL")
     @classmethod
     def _validate_log_level(cls, value: str) -> str:
@@ -524,10 +554,34 @@ class Settings(BaseSettings):
             )
         return self
 
+    @model_validator(mode="after")
+    def _require_contact_edge_identity_outside_development(self) -> Settings:
+        """Do not allow public deployments to silently fall back to socket identity."""
+        if self.ENVIRONMENT in _WILDCARD_FORBIDDEN_ENVIRONMENTS:
+            if not self.CONTACT_REQUIRE_SIGNED_EDGE_IDENTITY:
+                raise ValueError(
+                    "CONTACT_REQUIRE_SIGNED_EDGE_IDENTITY must be true when "
+                    f"ENVIRONMENT is {self.ENVIRONMENT}."
+                )
+            if not self.contact_edge_signing_keys:
+                raise ValueError(
+                    "CONTACT_EDGE_SIGNING_KEYS must contain an active key when "
+                    f"ENVIRONMENT is {self.ENVIRONMENT}."
+                )
+        return self
+
     @property
     def trusted_proxy_header(self) -> str | None:
         """The trusted client-IP header name, or `None` when header trust is off."""
         return self.TRUSTED_PROXY_HEADER or None
+
+    @property
+    def contact_edge_signing_keys(self) -> dict[str, str]:
+        """Configured contact assertion secrets, keyed by rotation key ID."""
+        raw = self.CONTACT_EDGE_SIGNING_KEYS.get_secret_value()
+        if not raw:
+            return {}
+        return json.loads(raw)
 
     @property
     def allowed_origins(self) -> list[str]:

@@ -85,10 +85,15 @@ const startServer = (payload) =>
     });
   });
 
-const runCompare = async (contentApiUrl, snapshot = snapshotPath) =>
+const runCompare = async (contentApiUrl, snapshot = snapshotPath, exact = true) =>
   execFileAsync(process.execPath, [SCRIPT, snapshot], {
     cwd: REPO_ROOT,
-    env: { ...process.env, CONTENT_API_URL: contentApiUrl },
+    env: {
+      ...process.env,
+      CONTENT_API_URL: exact
+        ? `${contentApiUrl.replace(/\/+$/, "")}/api/content`
+        : contentApiUrl,
+    },
   })
     .then(({ stdout, stderr }) => ({ code: 0, stdout, stderr }))
     .catch((error) => ({ code: error.code ?? 1, stdout: error.stdout ?? "", stderr: error.stderr ?? "" }));
@@ -126,6 +131,154 @@ describe("compare-content.mjs", () => {
       expect(result.stdout).toContain("projects[0].title");
       expect(result.stdout).toContain("TAMPERED");
       expect(result.stderr).toContain("FAILED");
+    } finally {
+      await api.close();
+    }
+  }, RUN_TIMEOUT);
+
+  it("keeps URL representation differences strict", async () => {
+    const api = await startServer(
+      apiPayload({
+        projects: [
+          { ...SNAPSHOT.projects[0], live: "https://example.com/" },
+        ],
+      })
+    );
+    try {
+      const result = await runCompare(api.url);
+      expect(result.code).toBe(1);
+      expect(result.stdout).toContain("projects[0].live");
+      expect(result.stdout).toContain("https://example.com");
+      expect(result.stdout).toContain("https://example.com/");
+    } finally {
+      await api.close();
+    }
+  }, RUN_TIMEOUT);
+
+  it("ignores only the explicit CMS-owned null case-study placeholder", async () => {
+    const snapshot = structuredClone(SNAPSHOT);
+    snapshot._migration.ownership = { "projects[].caseStudy": "cms" };
+    snapshot.projects[0].caseStudy = null;
+    const snapshotWithOwnership = path.join(workDir, "snapshot-with-ownership.json");
+    writeFileSync(snapshotWithOwnership, `${JSON.stringify(snapshot, null, 2)}\n`);
+
+    const api = await startServer(
+      apiPayload({
+        projects: [
+          {
+            ...SNAPSHOT.projects[0],
+            caseStudy: { schemaVersion: 1, role: "CMS-owned" },
+          },
+        ],
+      })
+    );
+    try {
+      const result = await runCompare(api.url, snapshotWithOwnership);
+      expect(result.code).toBe(0);
+    } finally {
+      await api.close();
+    }
+  }, RUN_TIMEOUT);
+
+  it("keeps snapshot-owned project fields strict when caseStudy is CMS-owned", async () => {
+    const snapshot = structuredClone(SNAPSHOT);
+    snapshot._migration.ownership = { "projects[].caseStudy": "cms" };
+    snapshot.projects[0].caseStudy = null;
+    const snapshotWithOwnership = path.join(workDir, "snapshot-with-owned-field.json");
+    writeFileSync(snapshotWithOwnership, `${JSON.stringify(snapshot, null, 2)}\n`);
+
+    const api = await startServer(
+      apiPayload({
+        projects: [
+          {
+            ...SNAPSHOT.projects[0],
+            title: "Changed snapshot-owned title",
+            caseStudy: { schemaVersion: 1, role: "CMS-owned" },
+          },
+        ],
+      })
+    );
+    try {
+      const result = await runCompare(api.url, snapshotWithOwnership);
+      expect(result.code).toBe(1);
+      expect(result.stdout).toContain("projects[0].title");
+      expect(result.stdout).not.toContain("projects[0].caseStudy");
+    } finally {
+      await api.close();
+    }
+  }, RUN_TIMEOUT);
+
+  it("does not suppress case-study differences without the ownership marker", async () => {
+    const snapshot = structuredClone(SNAPSHOT);
+    snapshot.projects[0].caseStudy = null;
+    const snapshotWithoutOwnership = path.join(workDir, "snapshot-without-ownership.json");
+    writeFileSync(snapshotWithoutOwnership, `${JSON.stringify(snapshot, null, 2)}\n`);
+
+    const api = await startServer(
+      apiPayload({
+        projects: [
+          {
+            ...SNAPSHOT.projects[0],
+            caseStudy: { schemaVersion: 1, role: "CMS-owned" },
+          },
+        ],
+      })
+    );
+    try {
+      const result = await runCompare(api.url, snapshotWithoutOwnership);
+      expect(result.code).toBe(1);
+      expect(result.stdout).toContain("projects[0].caseStudy");
+    } finally {
+      await api.close();
+    }
+  }, RUN_TIMEOUT);
+
+  it("still reports a missing API caseStudy field despite ownership metadata", async () => {
+    const snapshot = structuredClone(SNAPSHOT);
+    snapshot._migration.ownership = { "projects[].caseStudy": "cms" };
+    snapshot.projects[0].caseStudy = null;
+    const snapshotWithOwnership = path.join(workDir, "snapshot-with-missing-api-field.json");
+    writeFileSync(snapshotWithOwnership, `${JSON.stringify(snapshot, null, 2)}\n`);
+
+    const api = await startServer(apiPayload());
+    try {
+      const result = await runCompare(api.url, snapshotWithOwnership);
+      expect(result.code).toBe(1);
+      expect(result.stdout).toContain("projects[0].caseStudy");
+      expect(result.stdout).toContain("(absent)");
+    } finally {
+      await api.close();
+    }
+  }, RUN_TIMEOUT);
+
+  it("does not suppress an absent or non-null snapshot caseStudy", async () => {
+    const snapshot = structuredClone(SNAPSHOT);
+    snapshot._migration.ownership = { "projects[].caseStudy": "cms" };
+    delete snapshot.projects[0].caseStudy;
+    const snapshotWithoutCaseStudy = path.join(workDir, "snapshot-with-absent-case-study.json");
+    writeFileSync(snapshotWithoutCaseStudy, `${JSON.stringify(snapshot, null, 2)}\n`);
+
+    const api = await startServer(
+      apiPayload({
+        projects: [
+          {
+            ...SNAPSHOT.projects[0],
+            caseStudy: { schemaVersion: 1, role: "CMS-owned" },
+          },
+        ],
+      })
+    );
+    try {
+      const absentResult = await runCompare(api.url, snapshotWithoutCaseStudy);
+      expect(absentResult.code).toBe(1);
+      expect(absentResult.stdout).toContain("projects[0].caseStudy");
+
+      snapshot.projects[0].caseStudy = { schemaVersion: 1, role: "Snapshot-owned" };
+      const snapshotWithCaseStudy = path.join(workDir, "snapshot-with-non-null-case-study.json");
+      writeFileSync(snapshotWithCaseStudy, `${JSON.stringify(snapshot, null, 2)}\n`);
+      const nonNullResult = await runCompare(api.url, snapshotWithCaseStudy);
+      expect(nonNullResult.code).toBe(1);
+      expect(nonNullResult.stdout).toContain("projects[0].caseStudy.role");
     } finally {
       await api.close();
     }
@@ -178,5 +331,11 @@ describe("compare-content.mjs", () => {
     } finally {
       await api.close();
     }
+  }, RUN_TIMEOUT);
+
+  it("exits 1 for a bare CONTENT_API_URL origin", async () => {
+    const result = await runCompare("http://127.0.0.1:1", snapshotPath, false);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("must target /api/content exactly");
   }, RUN_TIMEOUT);
 });

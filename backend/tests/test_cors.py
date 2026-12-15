@@ -12,6 +12,7 @@ only checks a known-good origin passes against that server too.
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator
 
 import pytest
@@ -89,11 +90,19 @@ async def _refuse_session() -> AsyncIterator[AsyncSession]:
 
 
 def _client_for(allowed_origins: str, environment: str) -> AsyncClient:
-    settings = Settings(
-        DATABASE_URL=BASE_DATABASE_URL,
-        ENVIRONMENT=environment,
-        ALLOWED_ORIGINS=allowed_origins,
-    )
+    settings_values = {
+        "DATABASE_URL": BASE_DATABASE_URL,
+        "ENVIRONMENT": environment,
+        "ALLOWED_ORIGINS": allowed_origins,
+    }
+    if environment in {"staging", "production"}:
+        settings_values.update(
+            CONTACT_REQUIRE_SIGNED_EDGE_IDENTITY=True,
+            CONTACT_EDGE_SIGNING_KEYS=json.dumps(
+                {"test-key": "test-only-contact-edge-secret-32-bytes!!"}
+            ),
+        )
+    settings = Settings(**settings_values)
     return AsyncClient(
         transport=ASGITransport(app=_build_cors_app(settings)),
         base_url="http://testserver",
@@ -190,6 +199,10 @@ def test_production_accepts_an_explicit_list() -> None:
         DATABASE_URL=BASE_DATABASE_URL,
         ENVIRONMENT="production",
         ALLOWED_ORIGINS=PRODUCTION_ORIGIN,
+        CONTACT_REQUIRE_SIGNED_EDGE_IDENTITY=True,
+        CONTACT_EDGE_SIGNING_KEYS=json.dumps(
+            {"test-key": "test-only-contact-edge-secret-32-bytes!!"}
+        ),
     )
 
     assert settings.allowed_origins == [PRODUCTION_ORIGIN]
@@ -207,6 +220,16 @@ def test_every_environment_is_configurable() -> None:
             DATABASE_URL=BASE_DATABASE_URL,
             ENVIRONMENT=environment,
             ALLOWED_ORIGINS=origin,
+            **(
+                {
+                    "CONTACT_REQUIRE_SIGNED_EDGE_IDENTITY": True,
+                    "CONTACT_EDGE_SIGNING_KEYS": json.dumps(
+                        {"test-key": "test-only-contact-edge-secret-32-bytes!!"}
+                    ),
+                }
+                if environment in {"staging", "production"}
+                else {}
+            ),
         )
         assert settings.allowed_origins == [origin]
 

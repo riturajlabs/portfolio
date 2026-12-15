@@ -41,6 +41,7 @@ from app.models.site_profile import SiteProfile
 from app.models.skill import Skill
 from app.models.skill_category import SkillCategory
 from app.schemas.content import CaseStudy, Content
+from app.schemas.url_contract import normalize_external_url
 
 logger = logging.getLogger("app.content")
 
@@ -62,6 +63,15 @@ class ContentNotFoundError(Exception):
     site build with invented content, which is the exact failure the migration is
     meant to remove.
     """
+
+
+class InvalidStoredCaseStudyError(Exception):
+    """A persisted case study cannot be represented by the public contract."""
+
+    def __init__(self, slug: str, error_count: int) -> None:
+        super().__init__("Stored case-study content violates the public contract.")
+        self.slug = slug
+        self.error_count = error_count
 
 
 def _read_only(statement: Select[Any]) -> Select[Any]:
@@ -107,15 +117,23 @@ def _case_study(slug: str, raw: dict[str, Any] | None) -> CaseStudy | None:
     try:
         return CaseStudy.model_validate(raw)
     except ValidationError as exc:
-        log_event(
-            logger,
-            logging.WARNING,
-            "public_case_study_invalid",
-            slug=slug,
-            error=type(exc).__name__,
-            errors=exc.error_count(),
-        )
+        raise InvalidStoredCaseStudyError(slug, exc.error_count()) from None
+
+
+def _credential_url(title: str, value: Any) -> str | None:
+    if value is None or value == "":
         return None
+    normalized = normalize_external_url(value)
+    if normalized is not None:
+        return normalized
+    log_event(
+        logger,
+        logging.WARNING,
+        "public_credential_url_invalid",
+        title=title,
+        error="ValidationError",
+    )
+    return None
 
 
 def _same_as(social: dict[str, Any]) -> list[str]:
@@ -220,7 +238,7 @@ async def load_content(session: AsyncSession) -> Content:
             "icon": row.icon,
             "issued_on": row.issued_on,
             "credential_id": row.credential_id,
-            "credential_url": row.credential_url,
+            "credential_url": _credential_url(row.title, row.credential_url),
             "display_order": row.display_order,
         }
         for row in certification_rows
@@ -385,4 +403,8 @@ def _ordered_certifications() -> Select[Any]:
     )
 
 
-__all__ = ["ContentNotFoundError", "load_content"]
+__all__ = [
+    "ContentNotFoundError",
+    "InvalidStoredCaseStudyError",
+    "load_content",
+]

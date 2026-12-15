@@ -33,7 +33,11 @@ from app.db.session import engine_target, get_session
 from app.logging import log_event
 from app.rate_limit import FixedWindowLimiter, client_ip, rate_limit_response
 from app.schemas.content import Content
-from app.services.content import ContentNotFoundError, load_content
+from app.services.content import (
+    ContentNotFoundError,
+    InvalidStoredCaseStudyError,
+    load_content,
+)
 
 logger = logging.getLogger("app.content")
 
@@ -152,6 +156,16 @@ async def content(
         # a fabricated profile would let the site build with invented content.
         log_event(logger, logging.WARNING, "content_profile_missing", database=engine_target())
         return _error(_PROFILE_MISSING, status.HTTP_404_NOT_FOUND)
+    except InvalidStoredCaseStudyError as exc:
+        log_event(
+            logger,
+            logging.ERROR,
+            "public_case_study_invalid",
+            database=engine_target(),
+            slug=exc.slug,
+            errors=exc.error_count,
+        )
+        return _error(_INTERNAL_ERROR, status.HTTP_500_INTERNAL_SERVER_ERROR)
     except ValidationError as exc:
         # The stored content does not match the response contract — an unexpected
         # jsonb key, a missing required field, a wrong type. This is a server-side

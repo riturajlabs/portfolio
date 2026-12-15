@@ -206,6 +206,10 @@ async def test_valid_project_slug_is_accepted(engine: AsyncEngine, slug: str) ->
     [
         "/images/projects/../../etc/passwd",
         "/images/projects/Valid-Project.webp",
+        "/images/projects/a--b.webp",
+        "/images/projects/-a.webp",
+        "/images/projects/a-.webp",
+        f"/images/projects/{'a' * 81}.webp",
         "/images/projects/project.png",
         "images/projects/project.webp",
         "/other/path.webp",
@@ -216,6 +220,18 @@ async def test_valid_project_slug_is_accepted(engine: AsyncEngine, slug: str) ->
 async def test_invalid_project_image_path_is_rejected(engine: AsyncEngine, image: str) -> None:
     """The image CHECK is a build contract; a stored path that breaks it breaks the build."""
     await _expect_project_rejection(engine, image=image)
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        "/images/projects/a.webp",
+        "/images/projects/a-b-c.webp",
+        f"/images/projects/{'a' * 80}.webp",
+    ],
+)
+async def test_valid_project_image_slug_is_accepted(engine: AsyncEngine, image: str) -> None:
+    await _insert_project(engine, image=image)
 
 
 @pytest.mark.parametrize(

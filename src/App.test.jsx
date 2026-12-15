@@ -1,8 +1,8 @@
 // Phase 10 (docs/TESTING.md §4, §6): the rendered homepage. This is an
 // integration test over App — Navbar, Hero, every lazy section, Footer and
-// the chat mount — asserting the facts a visitor depends on: all seven
-// anchors resolve to real sections, the hero identity/resume facts are
-// correct, and every published project links to its static page.
+// the chat mount — asserting the facts a visitor depends on: all five nav
+// anchors resolve to real sections, seven section ids exist, hero/resume facts
+// are correct, and every published project links to its static page.
 //
 // Assertions are by role and accessible name. Motion states are deliberately
 // not asserted (TESTING.md §6: animations are explicitly not unit-tested).
@@ -21,14 +21,15 @@ vi.mock("@vercel/speed-insights/react", () => ({
     SpeedInsights: () => null,
 }));
 
-const NAV_ANCHORS = [
+const NAV_ANCHORS = ["home", "about", "skills", "projects", "contact"];
+
+const SECTION_IDS = [
     "home",
     "about",
     "skills",
     "projects",
     "github",
     "certifications",
-    "blog",
     "contact",
 ];
 
@@ -57,12 +58,12 @@ describe("homepage", () => {
         vi.restoreAllMocks();
     });
 
-    it("renders every major section and all 7 navigation anchors resolve", async () => {
+    it("renders every major section and all 5 navigation anchors resolve", async () => {
         renderApp();
 
         // Each lazy section has to actually mount — the anchor test below is
         // worthless if the target section is still behind a Suspense boundary.
-        for (const id of NAV_ANCHORS) {
+        for (const id of SECTION_IDS) {
             await waitFor(
                 () => {
                     expect(
@@ -88,7 +89,7 @@ describe("homepage", () => {
             ).not.toBeNull();
         }
 
-        // No dead hash links beyond the seven real anchors.
+        // No dead hash links beyond the five real anchors.
         for (const href of hrefs) {
             expect(NAV_ANCHORS).toContain(href.slice(1));
         }
@@ -121,7 +122,7 @@ describe("homepage", () => {
                 "link",
                 {
                     name: new RegExp(
-                        `^View project: ${project.title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`
+                        `^View case study: ${project.title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`
                     ),
                 },
                 { timeout: 5000 }

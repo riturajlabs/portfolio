@@ -34,6 +34,7 @@ from app.dependencies.admin_auth import (
 )
 from app.errors import INTERNAL, VALIDATION_ERROR, APIError, ErrorField
 from app.schemas.admin_content import (
+    AdminSocialOut,
     CertificationCreateIn,
     CertificationOut,
     CertificationUpdateIn,
@@ -260,7 +261,7 @@ async def _profile_out(row: service.SiteProfile) -> ProfileOut:
         resume=row.resume,
         resume_key=row.resume_key,
         stats=list(row.stats or []),
-        social=Social(**social_values),
+        social=AdminSocialOut(**social_values),
         about=About(**about_values),
         seo=SeoAdmin(**seo_values),
         updated_at=row.updated_at,

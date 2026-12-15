@@ -37,6 +37,19 @@ const PROJECT = {
     highlights: ["Multi-tenant by design"],
 };
 
+function renderPage(overrides = {}) {
+    return render(<ProjectPage project={{ ...PROJECT, ...overrides }} />);
+}
+
+function expectNoUnsafeUrls(container) {
+    for (const node of container.querySelectorAll("a[href], img[src]")) {
+        const value = node.getAttribute(node.tagName === "A" ? "href" : "src");
+        expect(value, `${node.tagName} ${value}`).not.toMatch(
+            /^(?:javascript:|data:|vbscript:|file:|\/\/)/i
+        );
+    }
+}
+
 describe("ProjectPage (U5 header band + sticky section nav)", () => {
     it("renders a labelled section nav", () => {
         const { container } = render(<ProjectPage project={PROJECT} />);
@@ -77,17 +90,15 @@ describe("ProjectPage (U5 header band + sticky section nav)", () => {
         expect(container.querySelector("#project-highlights")).toBeTruthy();
     });
 
-    it("explains the sign-in requirement for auth-gated actions", () => {
+    it("does not expose admin sign-in notices on public project pages", () => {
         const { container } = render(
             <ProjectPage project={{ ...PROJECT, requiresAuth: true }} />
         );
 
+        expect(container.querySelector(".project-auth-notice")).toBeNull();
         expect(
-            container.querySelector(".project-auth-notice")
-        ).toHaveTextContent(/available to signed-in admins only/i);
-        expect(
-            screen.getByRole("link", { name: "Sign in to the admin area" })
-        ).toHaveAttribute("href", "/admin/login");
+            screen.queryByRole("link", { name: "Sign in to the admin area" })
+        ).toBeNull();
     });
 
     it("keeps explicit image dimensions on the LCP figure", () => {
@@ -146,14 +157,116 @@ describe("ProjectPage (U5 header band + sticky section nav)", () => {
         expect(tech).toMatch(/background:\s*var\(--primary-soft\)/);
     });
 
-    it("keeps the related link and sign-in link at ≥44px", () => {
+    it("keeps the related link at ≥44px", () => {
         const css = readStyle("project-page.css");
         const related = css.match(/\.project-page-related-link\s*\{[^}]*\}/)?.[0];
-        const auth = css.match(/\.project-auth-notice a\s*\{[^}]*\}/)?.[0];
 
         expect(related, ".project-page-related-link rule missing").toBeTruthy();
         expect(related).toMatch(/min-height:\s*44px/);
-        expect(auth, ".project-auth-notice a rule missing").toBeTruthy();
-        expect(auth).toMatch(/min-height:\s*44px/);
+        expect(css).not.toMatch(/\.project-auth-notice/);
+    });
+});
+
+describe("ProjectPage (URL contract)", () => {
+    it("keeps approved HTTP and HTTPS external URLs clickable", () => {
+        const { container } = renderPage({
+            live: "http://localhost:4173/demo",
+            github: "https://github.com/riturajlabs/webchat-AI",
+        });
+
+        const live = screen.getByRole("link", { name: "Live demo" });
+        const github = screen.getByRole("link", { name: "View source code" });
+
+        expect(live).toHaveAttribute("href", "http://localhost:4173/demo");
+        expect(live).toHaveAttribute("target", "_blank");
+        expect(live.getAttribute("rel")).toContain("noopener");
+        expect(github).toHaveAttribute(
+            "href",
+            "https://github.com/riturajlabs/webchat-AI"
+        );
+        expect(github.getAttribute("rel")).toContain("noreferrer");
+        expect(container.querySelector(".project-page-figure img")).toBeTruthy();
+        expectNoUnsafeUrls(container);
+    });
+
+    it("keeps approved local and absolute HTTP(S) image URLs", () => {
+        const images = [
+            "/images/projects/webchat-ai.webp",
+            "https://cdn.example.com/images/projects/webchat-ai.webp",
+        ];
+
+        for (const image of images) {
+            const { container, unmount } = renderPage({ image });
+            const img = container.querySelector(".project-page-figure img");
+
+            expect(img, `approved image ${image} missing`).toBeTruthy();
+            expect(img).toHaveAttribute("src", image);
+            expect(img).toHaveAttribute("width");
+            expect(img).toHaveAttribute("height");
+            expectNoUnsafeUrls(container);
+            unmount();
+        }
+    });
+
+    it("drops unsafe external links and image sources", () => {
+        const { container } = renderPage({
+            live: "javascript:alert(1)",
+            github: "data:text/html,<script>alert(1)</script>",
+            image: "javascript:alert(1)",
+        });
+
+        expect(screen.queryByRole("link", { name: "Live demo" })).toBeNull();
+        expect(screen.queryByRole("link", { name: "View source code" })).toBeNull();
+        expect(container.querySelector(".project-page-figure img")).toBeNull();
+        expectNoUnsafeUrls(container);
+    });
+
+    it("rejects protocol-relative, malformed, empty, and placeholder URLs", () => {
+        const unsafeValues = [
+            "vbscript:msgbox(1)",
+            "file:///etc/passwd",
+            "//evil.example/x",
+            "https://",
+            "http://",
+            "not a url",
+            "#",
+            "",
+        ];
+
+        for (const value of unsafeValues) {
+            const { container, unmount } = renderPage({
+                live: value,
+                github: value,
+                image: value,
+            });
+
+            expect(
+                screen.queryByRole("link", { name: "Live demo" }),
+                `live URL ${value} became a link`
+            ).toBeNull();
+            expect(
+                screen.queryByRole("link", { name: "View source code" }),
+                `source URL ${value} became a link`
+            ).toBeNull();
+            expect(
+                container.querySelector(".project-page-figure img"),
+                `image URL ${value} became an image source`
+            ).toBeNull();
+            expectNoUnsafeUrls(container);
+            unmount();
+        }
+    });
+
+    it("emits only validated root-relative related-project paths", () => {
+        const { container } = renderPage();
+        const links = container.querySelectorAll(".project-page-related-link");
+
+        expect(links.length).toBeGreaterThan(0);
+        for (const link of links) {
+            expect(link.getAttribute("href")).toMatch(
+                /^\/projects\/[a-z0-9]+(?:-[a-z0-9]+)*\/$/
+            );
+        }
+        expectNoUnsafeUrls(container);
     });
 });

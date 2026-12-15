@@ -115,6 +115,36 @@ describe("buildLlmsTxt", () => {
         credential: "B.Sc. Example",
     };
 
+    const llmsWithEmail = (email) =>
+        buildLlmsTxt({
+            identity: { ...identity, email },
+            projects: [],
+            resumeUrl: `${SITE}/resume.pdf`,
+            sitemaps: [`${SITE}/sitemap.xml`],
+        });
+
+    it.each([
+        ["null", null],
+        ["undefined", undefined],
+        ["empty", ""],
+        ["malformed", "not-an-email"],
+        ["mailto prefix", "mailto:person@example.test"],
+    ])("omits %s email from llms.txt", (_label, email) => {
+        const text = llmsWithEmail(email);
+
+        expect(text).not.toMatch(/^- Email:/m);
+        expect(text).not.toContain("- Email: null");
+        expect(text).not.toContain("- Email: undefined");
+        expect(text).not.toContain("- Email: not-an-email");
+        expect(text).not.toContain("- Email: mailto:");
+    });
+
+    it("preserves a valid email address in llms.txt", () => {
+        const text = llmsWithEmail("person+tag@example.test");
+
+        expect(text).toContain("- Email: person+tag@example.test");
+    });
+
     it("lists every project with its page, live and code URLs", () => {
         const text = buildLlmsTxt({
             identity,
@@ -330,6 +360,17 @@ describe("resolveDiscoveryInputs", () => {
         expect(
             resolved.imageEntries.map((entry) => entry.loc)
         ).toEqual([`${SITE}/`, `${SITE}/projects/a/`, `${SITE}/projects/c/`]);
+    });
+
+    it.each([
+        "http://example.test",
+        "https://example.test/path",
+        "https://example.test/%2e%2e",
+        " https://example.test ",
+    ])("refuses an invalid discovery site origin %s", (siteUrl) => {
+        expect(() => resolveDiscoveryInputs({ ...base, siteUrl })).toThrow(
+            /static seo\.url/
+        );
     });
 
     it("orders the sitemap home → resume → projects and carries lastmod only when present", () => {

@@ -1,7 +1,7 @@
 // e2e static server — serves `dist/` (the artifact CI passed) and proxies the
-// same-origin API calls the admin UI makes (`/api/admin/*`) to the disposable
-// e2e backend on :8901. The public chat/contact/github services in the build
-// are VITE_BACKEND_URL-pinned to `http://localhost:8000`; those requests are
+// same-origin admin API calls (`/api/admin/*`) to the disposable e2e backend on
+// :8901. The built bundle pins chat to `http://localhost:8000` via
+// VITE_BACKEND_URL; chat plus same-origin public contact/GitHub requests are
 // intercepted at the browser layer by `e2e/intercept.mjs` so nothing ever
 // reaches a real service.
 //

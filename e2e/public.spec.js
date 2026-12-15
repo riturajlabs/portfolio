@@ -9,9 +9,10 @@ import { watchPageErrors } from "./state.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-const NAV_ANCHORS = ["home", "about", "skills", "projects", "certifications", "blog", "contact"];
+const NAV_ANCHORS = ["home", "about", "skills", "projects", "contact"];
+const SECTION_IDS = ["home", "about", "skills", "projects", "github", "certifications", "contact"];
 
-test("homepage: hero, seven nav anchors, seven sections, footer", async ({ page }) => {
+test("homepage: hero, five nav anchors, seven sections, footer", async ({ page }) => {
   const errors = watchPageErrors(page);
   await attachBrowserSandbox(page);
   await page.goto("/");
@@ -23,7 +24,7 @@ test("homepage: hero, seven nav anchors, seven sections, footer", async ({ page 
     await expect(link, `nav anchor #${id}`).toBeVisible();
   }
 
-  for (const id of NAV_ANCHORS) {
+  for (const id of SECTION_IDS) {
     await expect(page.locator(`#${id}`), `section #${id}`).toBeAttached();
   }
 

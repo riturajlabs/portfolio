@@ -10,9 +10,10 @@
 //   4. `e2e/mock-s3.mjs`        — an S3-compatible store on :8903 so resume
 //                           (and image) uploads complete end-to-end.
 //
-// The built bundle's chat/contact/github calls are pinned to
-// `http://localhost:8000` by the local `.env` and are intercepted per-page by
-// `e2e/intercept.mjs` (never reaching the real docker backend).
+// The built bundle pins chat to `http://localhost:8000` via VITE_BACKEND_URL,
+// while contact and GitHub stay same-origin (VITE_API_URL is unset). Both
+// shapes are intercepted per-page by `e2e/intercept.mjs` (never reaching real
+// services).
 
 import { defineConfig } from "@playwright/test";
 

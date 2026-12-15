@@ -1,9 +1,10 @@
 # Codebase Analysis & Documentation Audit
 
-**Document Status:** Active
+**Document Status:** Historical snapshot — retained as the Phase 0 baseline; current product behavior is defined by `PRODUCT_REQUIREMENTS.md`, `PORTFOLIO_UPGRADE.md` and `TESTING.md`.
 **Document Type:** Analysis Report (Phase 0)
 **Last Verified Against Code:** commit `a6895e5` (`main`)
 **Rule for this repository:** `codebase > documentation`
+**Scope note:** Findings below predate the Phase 0.3C–0.6 implementation work and are not authoritative for current nav/section/blog/modal behavior.
 
 ---
 
@@ -36,8 +37,8 @@ inside section components. There is **no database, no content API, no admin
 dashboard, and no authentication**.
 
 A **separate Python/FastAPI service** (`ai_service/`) is deployed to Render and
-provides three endpoints: an RAG chat assistant (`/chat`, `/chat/stream`), a
-GitHub proxy (`/api/github`) and a contact-form mailer (`/api/contact`).
+provides an RAG chat assistant (`/chat`, `/chat/stream`). The GitHub proxy and
+contact-form endpoint are served by `backend/`.
 
 ## 1.2 Major findings
 
@@ -51,7 +52,7 @@ GitHub proxy (`/api/github`) and a contact-form mailer (`/api/contact`).
 | F6 | **Adding a project through any future CMS will break `npm run build`** unless the build-time image contract is addressed. `PROJECT_IMAGE_DIMENSIONS` (`src/lib/projectPages.js:105`) is a hardcoded slug→size map, and `scripts/generate-project-pages.mjs:212` hard-requires `project.image === /images/projects/<slug>.webp`. A DB-only project insert fails the build. | **High** |
 | F7 | `docs/` is **entirely untracked by git** (`?? docs/`), i.e. it was generated locally and never committed. Nothing in the current build, runtime or deployment depends on it. | Low |
 | F8 | Minor pre-existing frontend defects, unrelated to migration and **not** in scope to fix: `Blog.jsx:110` reads `blog.date` which does not exist in `blogs.js`; `Hero.jsx:127` passes `showLabels` but `SocialLinks` declares `showLabel`; `ScrollToTop` is a no-op; `settings.ADMIN_TOKEN` (`ai_service/config/settings.py:84`) references a `/admin/cache/*` route that does not exist; `src/utils/githubUtils.js` is unreferenced. | Low |
-| F9 | **`/api/contact` is effectively public.** `middleware.js` lists `/api/contact` in its matcher and injects `X-API-Key`, but `ai_service/routes/contact.py:35` declares its router with **no** `dependencies=[Depends(verify_api_key)]` — the same dependency `chat.py:24` applies. Nothing on the service reads the header. The endpoint is reachable directly at `https://portfolio-lxdx.onrender.com/api/contact`, bypassing Vercel and the edge entirely; only the 5/min IP rate limit and the honeypot protect it. Impact: outbound email abuse from the portfolio's sender domain, not data exposure. One-line fix (`dependencies=[Depends(verify_api_key)]` on the contact router) — deliberately **not** applied during the migration because it changes public endpoint behaviour. Recorded in `SECURITY.md` §2.5 and §3.5. | Medium |
+| F9 | **Direct-origin contact submissions are unsupported in production.** Phase 12 adds a dedicated signed Vercel client identity and strict backend verification. The setting is represented in `render.yaml`; matching Vercel/Render secrets and external-rewrite header propagation still require deployment verification. | Operational validation pending |
 | F10 | **No Vite dev proxy.** `vite.config.js` defines no `server.proxy`, so local API calls depend on `VITE_BACKEND_URL` being set in `.env` (cross-origin to `:8000`, permitted by `ai_service`'s default CORS origins). Anyone who clones the repo without copying `.env.example` gets a working static site with three silently broken features. | Low |
 
 ## 1.3 Migration objective
@@ -176,17 +177,17 @@ flowchart TD
 |---|---|---|
 | Runtime | Python 3.11.9, FastAPI, uvicorn | `ai_service/runtime.txt`, `Procfile` |
 | Deployment | Render (from `vercel.json` destination host) | `vercel.json:5,13,17` |
-| Endpoints | `POST /chat`, `POST /chat/stream`, `GET /api/github`, `POST /api/contact`, `GET /`, `GET /health`, `GET /ready` | `ai_service/routes/*.py` |
+| Endpoints | `POST /chat`, `POST /chat/stream`, `POST /admin/reingest`, `POST /admin/cache/clear`, `GET /`, `GET /health`, `GET /ready` | `ai_service/routes/*.py` |
 | Auth | `X-API-Key` via `verify_api_key` — **applied to the chat router only** | `ai_service/routes/chat.py:24` |
 | Auth bypass | `ENV=development` disables the key check entirely | `ai_service/core/security.py:75-84` |
 | Provider routing | Short queries → Groq; long → Gemini. `PRIMARY_PROVIDER=auto` | `ai_service/config/settings.py:73-78` |
 | Embeddings | `models/gemini-embedding-001`, `output_dimensionality=768` (RAM-bound choice) | `ai_service/services/embeddings.py:61-62` |
 | Vector store | ChromaDB, persistent, rebuilt on every deploy | `ai_service/core/startup.py` |
-| Caching | LLM response TTL cache (120 s, 256 entries); SQLite embedding query cache; in-proc 300 s GitHub cache | `llm_response_cache.py`, `embedding_cache.py`, `routes/github.py:33-34` |
-| Rate limits | `/chat*` 10/60 s (env-tunable), `/api/contact` 5/min | `core/rate_limit.py`, `routes/contact.py:123` |
+| Caching | LLM response TTL cache (120 s, 256 entries); SQLite embedding query cache | `llm_response_cache.py`, `embedding_cache.py` |
+| Rate limits | `/chat*` 10/60 s (env-tunable) | `core/rate_limit.py` |
 | CORS | Default allow-list `riturajlabs.vercel.app` + localhost:5173 | `app.py:64-92` |
-| Mail | Resend HTTPS API (Render blocks outbound SMTP) | `routes/contact.py:8-12` |
-| Knowledge | `knowledge_base.json`, 1003 lines, 8 top-level sections | `ai_service/knowledge_base.json` |
+| Mail | Served by the backend's Resend integration | `backend/app/services/contact.py` |
+| Knowledge | `GET /api/content` is authoritative; `knowledge_base.json` is a rollback source | `ai_service/services/content_api.py`, `ai_service/knowledge_base.json` |
 
 ## 2.3 Verified environment variables
 

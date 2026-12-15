@@ -5,6 +5,7 @@ chromadb
 google-genai
 pydantic
 email-validator
+idna>=3.7
 python-dotenv
 slowapi
 httpx

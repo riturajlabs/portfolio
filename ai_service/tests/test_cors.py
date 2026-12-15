@@ -22,7 +22,7 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
-from app import allow_origins, app
+from app import allow_origins, app, resolve_allowed_origins
 
 PRODUCTION_ORIGIN = "https://riturajlabs.vercel.app"
 DEV_ORIGIN = "http://localhost:5173"
@@ -45,6 +45,22 @@ def test_default_allow_list_is_explicit() -> None:
     assert "*" not in allow_origins
     assert PRODUCTION_ORIGIN in allow_origins
     assert DEV_ORIGIN in allow_origins
+
+
+def test_wildcard_origin_is_refused_in_production_and_staging() -> None:
+    for environment in ("production", "staging"):
+        with pytest.raises(RuntimeError, match="ALLOWED_ORIGINS"):
+            resolve_allowed_origins("*", environment)
+
+
+def test_wildcard_origin_is_allowed_only_outside_production() -> None:
+    assert resolve_allowed_origins("*", "development") == ["*"]
+
+
+def test_malformed_origins_are_refused() -> None:
+    for origin in ("riturajlabs.vercel.app", "https://riturajlabs.vercel.app/path", "ftp://example.com"):
+        with pytest.raises(RuntimeError, match="Invalid CORS origin"):
+            resolve_allowed_origins(origin, "development")
 
 
 def test_allowed_production_origin_is_echoed_back(client: TestClient) -> None:

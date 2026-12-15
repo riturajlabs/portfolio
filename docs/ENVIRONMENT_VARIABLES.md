@@ -29,13 +29,20 @@ and `ENV=development` allow local testing, while Render must use
 | Variable | Consumer | Required | Secret | Classification |
 |---|---|---:|---:|---|
 | `VITE_BACKEND_URL` | `src/components/common/ChatAssistant.jsx` | Local chat only | No | Verified local default in `.env.example`; leave unset on Vercel |
-| `CONTENT_API_URL` | `scripts/build-content.mjs`, `src/lib/content.js` build helpers | Production Vercel build | No | Local default is verified; production target is the checked-in backend URL `https://portfolio-api-j7xc.onrender.com/api/content`, but the Vercel setting itself is not readable from this repository |
+| `CONTENT_API_URL` | `scripts/build-content.mjs`, `src/lib/content.js` build helpers | Production Vercel build; explicit non-production value for Preview | No | Local default is verified; production target is the checked-in backend URL `https://portfolio-api-j7xc.onrender.com/api/content`, but the Vercel setting itself is not readable from this repository; must be an exact HTTP(S) `/api/content` endpoint with no credentials, query or fragment. In `VERCEL_ENV=preview` it is required and must not target a known production frontend/API/AI origin |
 | `CONTENT_API_TIMEOUT` | Build helpers | No | No | Verified default: 10 seconds |
 | `CONTENT_API_ATTEMPTS` | Build helpers | No | No | Verified default: `4` bounded attempts (retries transient cold-start/timeout/5xx failures; capped at 10) |
+| `BOOTSTRAP_URL` | `scripts/bootstrap-content.mjs` | No | No | Optional full `/api/admin/bootstrap` override; HTTPS for non-loopback hosts, HTTP only for explicit loopback, no credentials/query/fragment; unset derives from `CONTENT_API_URL` |
 | `BACKEND_API_KEY` | Vercel `middleware.js` only | Production chat | Yes | Missing from local files; must equal AI service `AI_SERVICE_KEY` |
+| `CONTACT_EDGE_KEY_ID` | Vercel `middleware.js` only | Production contact | No | Active production key ID; must match an entry in the production backend `CONTACT_EDGE_SIGNING_KEYS` |
+| `CONTACT_EDGE_SIGNING_SECRET` | Vercel `middleware.js` only | Production contact | Yes | At least 32 UTF-8 bytes; dedicated production contact HMAC key, separate from `BACKEND_API_KEY` |
+| `CONTACT_PREVIEW_EDGE_KEY_ID` | Vercel `middleware.js` only | Preview contact | No | Active Preview-only key ID; must match an entry in the staging backend `CONTACT_EDGE_SIGNING_KEYS` |
+| `CONTACT_PREVIEW_EDGE_SIGNING_SECRET` | Vercel `middleware.js` only | Preview contact | Yes | At least 32 UTF-8 bytes; dedicated Preview contact HMAC key. Preview never falls back to the production contact variables |
+| `CONTACT_PREVIEW_API_ORIGIN` | Vercel `middleware.js` only | Preview contact | No | Required HTTPS origin for the isolated Preview API; no credentials, path, query, or fragment; malformed hosts, IP literals, loopback/private hosts, and all known production frontend/API/AI hosts are rejected |
 
-No `VITE_*` variable may contain a secret. `BACKEND_API_KEY` is intentionally
-server-side middleware configuration, not a Vite variable.
+No `VITE_*` variable may contain a secret. `BACKEND_API_KEY`,
+`CONTACT_EDGE_SIGNING_SECRET`, and `CONTACT_PREVIEW_EDGE_SIGNING_SECRET` are
+server-side middleware configuration, not Vite variables.
 
 ### Backend API (`backend/`)
 
@@ -45,13 +52,15 @@ server-side middleware configuration, not a Vite variable.
 | `ENVIRONMENT` | No | No | `development`; Render `production` |
 | `LOG_LEVEL` | No | No | `INFO` |
 | `TRUSTED_PROXY_HEADER` | No | No | Empty locally; Render `cf-connecting-ip` |
+| `CONTACT_REQUIRE_SIGNED_EDGE_IDENTITY` | Required outside development | No | `false` locally; must be `true` in staging/production or startup is rejected |
+| `CONTACT_EDGE_SIGNING_KEYS` | Required outside development | Yes | Non-empty JSON map of key IDs to secrets of at least 32 UTF-8 bytes; for example `{"contact-v1":"<secret>"}`; startup is rejected if missing in staging/production |
 | `ALLOWED_ORIGINS` | No | No | Exact Vercel and local origins |
 | `CONTENT_RATE_LIMIT`, `CONTENT_RATE_WINDOW_SECONDS` | No | No | `300`, `60` |
 | `ADMIN_SESSION_IDLE_SECONDS`, `ADMIN_SESSION_ABSOLUTE_SECONDS` | No | No | `43200`, `604800` |
 | `ADMIN_LOGIN_IP_LIMIT`, `ADMIN_LOGIN_IP_WINDOW_SECONDS` | No | No | `10`, `900` |
 | `ADMIN_LOGIN_EMAIL_FAILURE_LIMIT`, `ADMIN_LOGIN_EMAIL_WINDOW_SECONDS` | No | No | `5`, `900` |
 | `ADMIN_READ_RATE_LIMIT`, `ADMIN_READ_RATE_WINDOW_SECONDS` | No | No | `600`, `60` |
-| `CONTACT_RATE_LIMIT`, `CONTACT_RATE_WINDOW_SECONDS` | No | No | `5`, `60` |
+| `CONTACT_RATE_LIMIT`, `CONTACT_RATE_WINDOW_SECONDS` | No | No | `5`, `60`; keyed by the verified Vercel client IP in strict mode |
 | `RESEND_API_KEY` | Production contact delivery | Yes | Empty disables delivery with an explicit error |
 | `RESEND_API_URL` | No | No | `https://api.resend.com/emails` |
 | `CONTACT_FROM_EMAIL`, `CONTACT_TO_EMAIL` | Contact delivery | No | Sandbox sender and project inbox. With the `onboarding@resend.dev` sandbox sender, the recipient must be the Resend account owner (see `DEPLOYMENT.md` §1.4) |
@@ -69,6 +78,48 @@ server-side middleware configuration, not a Vite variable.
 | `RESUME_RATE_LIMIT`, `RESUME_RATE_WINDOW_SECONDS` | Resume download | No | No | `60`, `60` |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Explicit local admin CLI only | Password yes | Empty | Never needed by the running API |
 | `TEST_DATABASE_URL` | Backend tests | Yes for isolated tests | Yes | Disposable test database only |
+
+Contact signing is independent of `BACKEND_API_KEY`. Vercel signs only
+`POST /api/contact`; the backend accepts the signed identity only after
+validating its key ID, timestamp, method, path, nonce, and HMAC. In transition
+mode (`CONTACT_REQUIRE_SIGNED_EDGE_IDENTITY=false`), the backend uses only the
+socket peer and ignores forwarded-IP headers. Production must use strict mode.
+See `DEPLOYMENT.md` §3.3 and `SECURITY.md` §3.5.
+
+Vercel Preview contact requests use `CONTACT_PREVIEW_API_ORIGIN`; missing,
+invalid, ambiguous, loopback/private, IP-literal, or known production origins
+fail closed with HTTP 503. Set this variable only in the Vercel Preview
+environment. Use the dedicated Preview
+`CONTACT_PREVIEW_EDGE_KEY_ID` / `CONTACT_PREVIEW_EDGE_SIGNING_SECRET` pair and
+configure only the matching key in the staging backend's
+`CONTACT_EDGE_SIGNING_KEYS`. Preview intentionally does not fall back to the
+production `CONTACT_EDGE_KEY_ID` / `CONTACT_EDGE_SIGNING_SECRET` variables.
+Verify cryptographic independence through Vercel environment scoping and the
+staging backend key map, not by comparing secret values. Never reuse
+`BACKEND_API_KEY` as a contact signing secret, and never reuse production
+signing keys or production database, Resend, object-storage, or admin-token
+credentials in Preview. The staging backend must use `ENVIRONMENT=staging` and
+`CONTACT_REQUIRE_SIGNED_EDGE_IDENTITY=true`.
+
+Preview builds are isolated from production content as well. When
+`VERCEL_ENV=preview`, `CONTENT_API_URL` is required and must not target a known
+production frontend, API, or AI origin; the build fails closed otherwise.
+Production build behavior is unchanged. The canonical SEO origin remains the
+production origin so Preview URLs are not indexed as canonical; Vercel's
+Preview `noindex` behavior is the indexing control. Do not add Preview origins
+to the canonical `src/config/seo.js`.
+
+Vercel Preview also blocks `/api/chat*`, `/api/admin*`, `/api/resume*`,
+`/api/github*`, `/health`, and `/ready` with a generic `404` before the static
+production rewrites run. Missing or unknown `VERCEL_ENV` values fail closed;
+`production` retains the existing rewrites. `/api/contact` remains the only
+Preview traffic allowed through, and only to `CONTACT_PREVIEW_API_ORIGIN`. Keep
+`VITE_BACKEND_URL` and `VITE_API_URL` unset in Preview because either can make
+the browser call another origin directly and bypass same-origin middleware.
+
+The known production host set is centralized in
+`src/lib/productionOrigins.js`. If a production custom alias is added, add it
+there as well; an unlisted alias cannot be recognized as production.
 
 ### AI service (`ai_service/`)
 
@@ -88,10 +139,9 @@ server-side middleware configuration, not a Vite variable.
 | `LLM_CACHE_ENABLED`, `LLM_CACHE_TTL_SECONDS`, `LLM_CACHE_MAX_ENTRIES` | No | No | `1`, `120`, `256` |
 | `EMBEDDING_CACHE_DISABLED`, `EMBEDDING_CACHE_MAX_ROWS`, `EMBEDDING_CACHE_PATH` | No | No | `0`, `1000`, `./embedding_cache.sqlite` |
 | `CHROMA_DB_PATH`, `KNOWLEDGE_FILE`, `COLLECTION_NAME` | No | No | Local filesystem and collection defaults |
-| `CONTENT_API_URL`, `CONTENT_API_TIMEOUT`, `KNOWLEDGE_SOURCE` | Production ingestion | No | Local API URL, `10`, `api`; Render must point to the backend content endpoint |
+| `CONTENT_API_URL`, `CONTENT_API_TIMEOUT`, `KNOWLEDGE_SOURCE` | Production ingestion | No | Local API URL, `10`, `api`; Render must point to the validated exact backend `/api/content` endpoint with no credentials, query or fragment |
 | `ADMIN_TOKEN` | Optional `/admin/*` routes | Yes | Must equal backend `AI_SERVICE_ADMIN_TOKEN` |
 | `GITHUB_USERNAME`, `GITHUB_TOKEN` | Legacy direct GitHub route | Token optional | Server-side only |
-| `RESEND_API_KEY`, `CONTACT_FROM_EMAIL`, `CONTACT_TO_EMAIL` | Legacy direct contact route | Key yes | Supported by the currently mounted AI contact route; production traffic is rewritten to the backend |
 | `ALLOWED_ORIGINS` | CORS | No | Exact Vercel and local origins |
 | `FORCE_REINGEST` | One-time startup control | No | Unset normally; `1` only for deliberate re-ingestion |
 
@@ -122,11 +172,12 @@ intended. The current repository cannot verify the deployed dashboard values.
 ### Vercel frontend
 
 Set `CONTENT_API_URL=https://portfolio-api-j7xc.onrender.com/api/content` and
-`BACKEND_API_KEY` in the Production environment, then rebuild. The same
-non-secret content URL may be set for Preview if previews should build from the
-production content API; otherwise use a preview backend URL. Keep
-`VITE_BACKEND_URL` unset in Preview and Production unless deliberately testing a
-direct local-style chat connection. Never set a `VITE_*` secret.
+`BACKEND_API_KEY` in the Production environment, then rebuild. In Preview,
+`CONTENT_API_URL` must be set explicitly to a non-production content API; a
+missing value or a known production frontend/API/AI origin fails the Preview
+build closed. Keep `VITE_BACKEND_URL` unset in Preview and Production unless
+deliberately testing a direct local-style chat connection. Never set a `VITE_*`
+secret.
 
 The production backend is a Render free-tier service that cold-starts after
 idling; the build already retries transient failures (default `CONTENT_API_ATTEMPTS=4`,

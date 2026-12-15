@@ -30,6 +30,8 @@ from fastapi.responses import JSONResponse, Response
 logger = logging.getLogger("app.admin")
 
 ADMIN_PATH_PREFIX = "/api/admin/"
+ADMIN_BOOTSTRAP_PATH = "/api/admin/bootstrap"
+BOOTSTRAP_VALIDATION_MESSAGE = "Bootstrap request validation failed."
 
 # §7.2's envelope is sensitive: it can name a resource, a field or a session that
 # should never sit in a shared cache, and an admin URL should never be indexed.
@@ -48,6 +50,7 @@ UNAUTHENTICATED = "UNAUTHENTICATED"
 FORBIDDEN = "FORBIDDEN"
 NOT_FOUND = "NOT_FOUND"
 RATE_LIMITED = "RATE_LIMITED"
+PAYLOAD_TOO_LARGE = "PAYLOAD_TOO_LARGE"
 INTERNAL = "INTERNAL"
 
 ADMIN_NOT_AUTHENTICATED = "Authentication required."
@@ -195,38 +198,54 @@ def admin_error_response(
     )
 
 
+def admin_error_response_from_error(exc: APIError) -> JSONResponse:
+    return admin_error_response(
+        status_code=exc.status_code,
+        code=exc.code,
+        message=exc.message,
+        event=exc.event,
+        fields=exc.fields,
+        log_fields=exc.log_fields,
+        headers=exc.headers,
+    )
+
+
 def register_admin_error_handlers(application: FastAPI) -> None:
     """Attach the admin envelope handlers to `application`."""
 
     @application.exception_handler(APIError)
     async def api_error(_request: Request, exc: APIError) -> JSONResponse:
-        return admin_error_response(
-            status_code=exc.status_code,
-            code=exc.code,
-            message=exc.message,
-            event=exc.event,
-            fields=exc.fields,
-            log_fields=exc.log_fields,
-            headers=exc.headers,
-        )
+        return admin_error_response_from_error(exc)
 
     @application.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError) -> Response:
         """Render a body/query validation failure as §7.2's `VALIDATION_ERROR`.
 
-        Admin paths get the enriched envelope. Every other path is handed back to
-        FastAPI's own handler, so the Phase 3 public contract — including its
+        Admin paths get the enriched envelope; bootstrap gets a generic response
+        with no field echo. Every other path is handed back to FastAPI's own
+        handler, so the Phase 3 public contract — including its
         `[{loc, msg, type}]` 422 shape — is untouched.
         """
         if not is_admin_path(request.url.path):
             return await request_validation_exception_handler(request, exc)
+        errors = exc.errors()
+        if request.url.path == ADMIN_BOOTSTRAP_PATH:
+            return admin_error_response(
+                status_code=422,
+                code=VALIDATION_ERROR,
+                message=BOOTSTRAP_VALIDATION_MESSAGE,
+                event="admin_bootstrap_validation_failed",
+                log_fields={
+                    "validation_error_count": len(errors),
+                    "validation_error_types": sorted(
+                        {str(item.get("type", "unknown")) for item in errors}
+                    ),
+                },
+            )
         return admin_error_response(
             status_code=422,
             code=VALIDATION_ERROR,
             message="Request validation failed.",
             event="admin_validation_failed",
-            fields=[
-                ErrorField(field=_field_name(item["loc"]), message=item["msg"])
-                for item in exc.errors()
-            ],
+            fields=[ErrorField(field=_field_name(item["loc"]), message=item["msg"]) for item in errors],
         )

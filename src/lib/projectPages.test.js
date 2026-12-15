@@ -21,6 +21,12 @@ import {
     TWITTER_CARD,
     absoluteUrl,
     applicationCategory,
+    assertSafeProjectSlug,
+    isHttpUrl,
+    isSafeProjectImageUrl,
+    isSafeProjectPagePath,
+    isSafeProjectSlug,
+    safeHref,
     buildProjectMetadata,
     buildProjectStructuredData,
     indexableProjects,
@@ -29,6 +35,7 @@ import {
     projectPageUrl,
     relatedProjects,
     robotsDirective,
+    resolveSiteOrigin,
     serializeStructuredData,
 } from "./projectPages";
 
@@ -86,9 +93,27 @@ const SLUGS = [
 ];
 
 describe("site identity", () => {
-    it("derives SITE_URL from seo.url without a trailing slash", () => {
+    it("validates seo.url against the static HTTPS-origin contract", () => {
         expect(SITE_URL).toBe(seo.url.replace(/\/+$/, ""));
         expect(SITE_URL.endsWith("/")).toBe(false);
+    });
+
+    it.each([
+        ["https://localhost:4173/", "https://localhost:4173"],
+        ["https://127.0.0.1:4173", "https://127.0.0.1:4173"],
+        ["https://riturajlabs.dev/", "https://riturajlabs.dev"],
+    ])("accepts valid runtime origin %s", (value, expected) => {
+        expect(resolveSiteOrigin(value)).toBe(expected);
+    });
+
+    it.each([
+        "http://localhost:4173",
+        "https://example.test/path",
+        "https://example.test/%2e%2e",
+        " https://example.test ",
+        "https://example.test\\path",
+    ])("rejects invalid runtime origin %s", (value) => {
+        expect(() => resolveSiteOrigin(value)).toThrow(/static seo\.url/);
     });
 
     it("exposes the site name, locale and twitter card from the snapshot", () => {
@@ -113,6 +138,16 @@ describe("absoluteUrl", () => {
         expect(absoluteUrl("https://example.com/x")).toBe("https://example.com/x");
     });
 
+    it("normalizes uppercase HTTP(S) schemes", () => {
+        expect(absoluteUrl("HTTPS://EXAMPLE.com/X")).toBe("https://example.com/X");
+        expect(absoluteUrl("HTTPS://EXAMPLE.com")).toBe("https://example.com/");
+    });
+
+    it("does not build a destination from an unsafe absolute URL", () => {
+        expect(absoluteUrl("https://user:pass@example.com/x")).toBe(SITE_URL);
+        expect(absoluteUrl("//example.com/x")).toBe(SITE_URL);
+    });
+
     it("joins root-relative paths with exactly one slash", () => {
         expect(absoluteUrl("/images/a.webp")).toBe(`${SITE_URL}/images/a.webp`);
         expect(absoluteUrl("images/a.webp")).toBe(`${SITE_URL}/images/a.webp`);
@@ -124,6 +159,128 @@ describe("project page URLs", () => {
         for (const slug of SLUGS) {
             expect(projectPagePath(slug)).toBe(`/projects/${slug}/`);
             expect(projectPageUrl(slug)).toBe(`${SITE_URL}/projects/${slug}/`);
+        }
+    });
+});
+
+describe("URL safety validators", () => {
+    it("accepts only absolute http(s) URLs", () => {
+        expect(isHttpUrl("http://localhost:4173/demo")).toBe(true);
+        expect(isHttpUrl("https://example.com/x")).toBe(true);
+        expect(isHttpUrl("HTTPS://EXAMPLE.com/X")).toBe(true);
+
+        for (const value of [
+            "javascript:alert(1)",
+            "data:text/html,x",
+            "vbscript:msgbox(1)",
+            "file:///etc/passwd",
+            "//example.com/x",
+            "https://",
+            "not a url",
+            "#",
+            "",
+            null,
+        ]) {
+            expect(isHttpUrl(value), `${value} should be rejected`).toBe(false);
+        }
+    });
+
+    it("accepts only contract image paths or absolute http(s) URLs", () => {
+        expect(isSafeProjectImageUrl("/images/projects/webchat-ai.webp")).toBe(true);
+        expect(isSafeProjectImageUrl("https://cdn.example.com/x.webp")).toBe(true);
+        expect(isSafeProjectImageUrl("HTTPS://cdn.example.com/x.webp")).toBe(true);
+
+        for (const value of [
+            "/images/projects/../secret.webp",
+            "/images/projects/webchat-ai.jpg",
+            "images/projects/webchat-ai.webp",
+            "javascript:alert(1)",
+            "//example.com/x.webp",
+        ]) {
+            expect(
+                isSafeProjectImageUrl(value),
+                `${value} should be rejected`
+            ).toBe(false);
+        }
+    });
+
+    it("accepts only canonical root-relative project paths", () => {
+        expect(isSafeProjectPagePath("/projects/webchat-ai/")).toBe(true);
+
+        for (const value of [
+            "/projects/../bad/",
+            "/projects/bad_slug/",
+            "/projects/webchat-ai",
+            "//example.com/projects/webchat-ai/",
+            "https://example.com/projects/webchat-ai/",
+            "/projects/webchat-ai/?x=1",
+            "",
+        ]) {
+            expect(
+                isSafeProjectPagePath(value),
+                `${value} should be rejected`
+            ).toBe(false);
+        }
+    });
+
+    it("accepts only the established project slug contract", () => {
+        for (const slug of SLUGS) {
+            expect(isSafeProjectSlug(slug)).toBe(true);
+        }
+        expect(isSafeProjectSlug("a".repeat(80))).toBe(true);
+        expect(isSafeProjectSlug("a".repeat(81))).toBe(false);
+
+        for (const slug of [
+            "../outside",
+            "bad_slug",
+            "BadSlug",
+            "a--b",
+            "-a",
+            "a-",
+            "a/b",
+            "a.b",
+            "a?x=1",
+            "",
+        ]) {
+            expect(isSafeProjectSlug(slug), `${slug} should be rejected`).toBe(
+                false
+            );
+            expect(() => assertSafeProjectSlug(slug)).toThrow(
+                /Invalid project slug/
+            );
+        }
+    });
+
+    it("accepts only safe anchor href shapes", () => {
+        for (const href of [
+            "#projects",
+            "/#projects",
+            "/projects/webchat-ai/",
+            "/api/resume",
+            "https://example.com/x",
+            "http://localhost:4173/demo",
+            "HTTPS://EXAMPLE.com/X",
+        ]) {
+            expect(safeHref(href), `${href} should be accepted`).toBe(true);
+        }
+
+        for (const href of [
+            "javascript:alert(1)",
+            "data:text/html,x",
+            "vbscript:msgbox(1)",
+            "file:///etc/passwd",
+            "mailto:someone@example.com",
+            "//evil.example/x",
+            "https://example.com\\@evil.example",
+            "/%5Cevil.example/x",
+            "https://",
+            "https://example.com/x y",
+            "https://example.com/x\"bad",
+            "https://user:pass@example.com/x",
+            "",
+            null,
+        ]) {
+            expect(safeHref(href), `${href} should be rejected`).toBe(false);
         }
     });
 });
@@ -273,6 +430,40 @@ describe("buildProjectMetadata", () => {
             expect(metadata.twitter.image).toBe(absoluteUrl(project.image));
         }
     });
+
+    it("rejects slugs before generating canonical metadata", () => {
+        for (const slug of ["../outside", "https://evil.example/x", ""]) {
+            const project = { ...projects[0], slug };
+
+            expect(() => buildProjectMetadata(project)).toThrow(
+                /Invalid project slug/
+            );
+            expect(() => projectPageUrl(slug)).toThrow(/Invalid project slug/);
+        }
+
+        expect(projectPageUrl(projects[0].slug)).toBe(
+            `${SITE_URL}/projects/${projects[0].slug}/`
+        );
+    });
+
+    it("omits unsafe SEO images instead of rewriting them", () => {
+        const project = { ...projects[0], image: "javascript:alert(1)" };
+        const metadata = buildProjectMetadata(project);
+
+        expect(metadata.openGraph.image).toBeUndefined();
+        expect(metadata.openGraph.imageWidth).toBeUndefined();
+        expect(metadata.openGraph.imageHeight).toBeUndefined();
+        expect(metadata.twitter.image).toBeUndefined();
+    });
+
+    it("keeps legitimate remote HTTP(S) SEO images", () => {
+        const image = "https://cdn.example.com/projects/webchat-ai.webp";
+        const metadata = buildProjectMetadata({ ...projects[0], image });
+
+        expect(metadata.openGraph.image).toBe(image);
+        expect(metadata.openGraph.imageWidth).toBe(projects[0].image_width);
+        expect(metadata.twitter.image).toBe(image);
+    });
 });
 
 describe("buildProjectStructuredData", () => {
@@ -335,5 +526,49 @@ describe("buildProjectStructuredData", () => {
                 buildProjectStructuredData(project)
             );
         }
+    });
+
+    it("rejects invalid slugs before generating JSON-LD", () => {
+        expect(() =>
+            buildProjectStructuredData({ ...projects[0], slug: "../outside" })
+        ).toThrow(/Invalid project slug/);
+    });
+
+    it("omits unsafe JSON-LD images and external links", () => {
+        const project = {
+            ...projects[0],
+            image: "data:image/svg+xml,%3Csvg%3E%3C/svg%3E",
+            github: "javascript:alert(1)",
+            live: "//evil.example/x",
+        };
+        const [person, app] = buildProjectStructuredData(project)["@graph"];
+
+        expect(app.image).toBeUndefined();
+        expect(app.codeRepository).toBeUndefined();
+        expect(app.sameAs).toBeUndefined();
+        expect(person.sameAs).toEqual(seo.sameAs);
+    });
+
+    it("keeps legitimate JSON-LD images and external links", () => {
+        const project = {
+            ...projects[0],
+            image: "https://cdn.example.com/projects/webchat-ai.webp",
+            github: "https://github.com/riturajlabs/webchat-AI",
+            live: "http://localhost:4173/demo",
+        };
+        const [, app] = buildProjectStructuredData(project)["@graph"];
+
+        expect(app.image).toBe(project.image);
+        expect(app.codeRepository).toBe(project.github);
+        expect(app.sameAs).toEqual([project.github, project.live]);
+    });
+
+    it("escapes script-terminating characters in serialized JSON-LD", () => {
+        const serialized = serializeStructuredData({
+            name: "</script><script>alert(1)</script>",
+        });
+
+        expect(serialized).not.toContain("<");
+        expect(serialized).toContain("\\u003c/script>");
     });
 });

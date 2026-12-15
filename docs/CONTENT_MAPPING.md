@@ -83,7 +83,7 @@ Natural key: `slug` (unique, immutable once published).
 | `description` | `short_description` | MAPPED, **key renamed** (payload key stays `description`, `DATABASE.md` §11.2) |
 | `highlights[]` | `long_description` | **DERIVED encoding** — stored as `"- bullet"` lines joined with `\n`; the payload has no column for bullets (`§11.3`), so `services/content.py::_highlights()` re-derives them on read. Round-trip is exact: derive(store(x)) == x. Nothing else goes into `long_description` (no long prose exists in the source). |
 | *(no source)* | `long_description` payload key `longDescription` | see above; `ProjectPage.jsx`/`ProjectCard.jsx` render only `highlights`, never `longDescription` |
-| `image` | `image` | MAPPED — must equal `/images/projects/<slug>.webp` (DB CHECK + build contract) |
+| `image` | `image` | MAPPED — local path must use the `ProjectSlug` grammar (≤ 80); CMS uploads may use a validated absolute `http(s)` URL (DB CHECK + build contract) |
 | *(WebP header)* | `image_width`, `image_height` | **read from the real file headers** in `scripts/extract-content.mjs`, then **cross-checked against `PROJECT_IMAGE_DIMENSIONS`** — mismatch fails the extract (acceptance). Never copied from the constants map. |
 | `imageAlt` | `image_alt` | MAPPED |
 | `category` | `category` | MAPPED |
@@ -94,6 +94,7 @@ Natural key: `slug` (unique, immutable once published).
 | `github` | `github_url` | MAPPED, key renamed |
 | `seoTitle` | `seo_title` | MAPPED, ≤70 (DB CHECK) |
 | `seoDescription` | `seo_description` | MAPPED, ≤185 (DB CHECK) |
+| *(CMS-owned; no `projects.js` source field)* | `case_study` jsonb / API `caseStudy` | EXCLUDED from extraction ownership. The extractor emits `caseStudy: null` to preserve the public payload shape; this is not a deletion instruction. Seed initializes a new row from a non-null snapshot value but never updates this field on an existing row. |
 | *(array position)* | `display_order` | DERIVED — 0..4 in source order |
 | *(no source)* | `status` | DERIVED — always `published` (all 5 are live today) |
 | `id` | — | EXCLUDED — no public consumer, projects identified by slug (`API.md` §5.1.3) |
@@ -219,7 +220,7 @@ npm run seed:extract   # src/data/*.js + About.jsx + seo.js + real WebP headers
                        # → .cache/content-snapshot.json (deterministic bytes)
 npm run seed:load      # cd backend && python -m db.seed
                        # validate ALL → single transaction → upsert → report
-npm run seed:verify    # GET /api/content vs snapshot, field-by-field, exit 1 on diff
+npm run seed:verify    # GET /api/content vs snapshot; ownership-aware strict diff
 ```
 
 - **extract** fails loudly on: slug/URL/image pattern violations, missing image
@@ -230,5 +231,25 @@ npm run seed:verify    # GET /api/content vs snapshot, field-by-field, exit 1 on
   are the payload contract), `extra="forbid"` (a stray `certifications[].description`
   in the snapshot would be rejected here too), missing alembic head, unreachable
   database — always rolling back the whole transaction.
-- **verify** fails loudly on any field difference in either direction
-  (snapshot-only or API-only), including extra/missing entities.
+- **verify** fails loudly on every snapshot-owned field difference in either
+  direction (including extra/missing entities); the CMS-owned case-study
+  placeholder follows the explicit rule below.
+
+### CMS-owned case studies
+
+The CMS is the sole owner of `project.case_study`. Project source modules do
+not author this field, so extraction emits a nullable `caseStudy` key for
+payload-shape compatibility. For an existing project, absent, null, and
+non-null snapshot values all leave the stored case study untouched. A new
+project starts with null unless its initial snapshot contains a non-null
+case study. To remove an existing case study, use the explicit CMS update with
+`case_study: null`; extraction, seed load, and bootstrap are not deletion paths.
+
+`seed:verify` remains strict for snapshot-owned fields. Because the snapshot
+cannot represent CMS-authored case-study content, extraction records
+`_migration.ownership["projects[].caseStudy"] = "cms"`. `seed:verify` uses that
+explicit marker only to ignore a snapshot `caseStudy: null` placeholder when the
+API has a `caseStudy` value. The field must still be present on both sides;
+absent keys, non-null snapshot values, and every other project field remain
+strictly compared. Snapshots without the marker retain the original strict
+comparison behavior.

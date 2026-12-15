@@ -218,7 +218,11 @@ on open) — never at first paint.
 | `/projects/scientific-calculator/` | Project page | yes |
 
 **Homepage sections:** `#home` · `#about` · `#skills` · `#projects` ·
-`#github` · `#certifications` · `#blog` · `#contact`
+`#github` · `#certifications` · `#contact`
+
+The primary navbar exposes five anchors: `#home`, `#about`, `#skills`,
+`#projects` and `#contact`. GitHub and Certifications remain section ids but are
+not primary nav entries.
 
 ---
 
@@ -326,7 +330,7 @@ touching the database.
 | `npm run dev` | `build-content` then Vite dev server on `:5173`. Chat goes direct to `:8000` via `VITE_BACKEND_URL` in `.env`; `/api/admin`, `/api/contact` and `/api/github` are proxied to `:8001` (the backend) |
 | `npm run build` | `build-content` then the 5-stage production build — Vite compile → bundle-isolation assert → prerender → project pages → discovery files |
 | `npm run content:build` | Stage 0 only — fetch `GET /api/content` → validate → emit `src/generated/content.js` (fails closed) |
-| `npm run build:spa` | Stages 1 only — fast iteration, no prerender |
+| `npm run build:spa` | Stages 1 only — fast local iteration; not a deployable production build because it skips prerender and discovery |
 | `npm test` | Vitest — admin unit + component tests, seed pipeline tests (`scripts/*.test.mjs`) |
 | `npm run lint` | ESLint across the project |
 | `npm run prerender` | Stage 3 only — regenerate project pages |
@@ -494,7 +498,7 @@ never sent to the browser.
 | `ALLOWED_ORIGINS` | no | CORS allow-list. Never `*` |
 | `ENV` | no | **Must stay unset or `production`.** `ENV=development` disables chat auth entirely |
 | `CHROMA_DB_PATH` | no | ChromaDB persistence path |
-| `CONTENT_API_URL` | no | Knowledge source endpoint. Defaults to `http://127.0.0.1:8001/api/content`; set to the `backend/` origin in production (Phase 9) |
+| `CONTENT_API_URL` | no | Knowledge source endpoint. Defaults to `http://127.0.0.1:8001/api/content`; set to the full backend `/api/content` URL in production (Phase 9) |
 | `CONTENT_API_TIMEOUT` | no | Seconds to wait for the content API. Defaults to `10` |
 | `KNOWLEDGE_SOURCE` | no | `api` (default, Phase 9) indexes `GET /api/content`; `file` indexes the committed `knowledge_base.json` (rollback) |
 | `TRUSTED_CLIENT_IP_HEADER` | no | Header Vercel's edge signs with the real client IP for per-client chat limits. **Set `x-vercel-client-ip` on Render**; leave unset locally. Only `x-vercel-client-ip` is accepted. Unset = every caller shares one global bucket |
@@ -544,7 +548,7 @@ CSRF flow with a real session cookie. Needs a reachable PostgreSQL and builds
 ```bash
 cd backend
 python -m ruff check .                                    # lint
-TEST_DATABASE_URL="postgresql://user@localhost:5432/portfolio_test" \
+TEST_DATABASE_URL="postgresql://user@127.0.0.1:5432/portfolio_test" \
   python -m pytest -q                                     # 445 tests
 ```
 
@@ -664,14 +668,12 @@ Documented, not yet fixed.
 |---|---|---|
 | 1 | `ai_service/knowledge_base.json` had 4 of 5 projects | **Fixed by Phase 9 locally** — the index is now built from `GET /api/content` (all 5 projects answerable); the file is kept only for the `KNOWLEDGE_SOURCE=file` rollback. Production verification pending (`docs/DEPLOYMENT.md` §6.4) |
 | 2 | Content changes require a developer, an edit and a deploy | Primary motivation for the content migration |
-| 3 | `src/components/sections/Blog.jsx` reads `blog.date`, which does not exist | Undefined rendered |
-| 4 | `Hero.jsx` passes `showLabels`; `SocialLinks` expects `showLabel` | Prop ignored |
-| 5 | `ScrollToTop` is a no-op | Deep links do not reset scroll |
-| 6 | `ai_service/config/settings.py:84` declares `ADMIN_TOKEN` for a `/admin/cache/*` route that does not exist | Misleading — invites a shared-secret admin pattern |
-| 7 | `src/utils/githubUtils.js` is unused | Dead code |
-| 8 | No automated tests, no CI | Regressions found manually |
-| 9 | No Content-Security-Policy header | No defence-in-depth against XSS |
-| 10 | ChromaDB is ephemeral unless `CHROMA_DB_PATH` is a persistent disk | `/ready` returns `503` on cold start |
+| 3 | `ScrollToTop` is a no-op | Deep links do not reset scroll |
+| 4 | `ai_service/config/settings.py:84` declares `ADMIN_TOKEN` for a `/admin/cache/*` route that does not exist | Misleading — invites a shared-secret admin pattern |
+| 5 | `src/utils/githubUtils.js` is unused | Dead code |
+| 6 | No automated tests, no CI | Regressions found manually |
+| 7 | No Content-Security-Policy header | No defence-in-depth against XSS |
+| 8 | ChromaDB is ephemeral unless `CHROMA_DB_PATH` is a persistent disk | `/ready` returns `503` on cold start |
 
 Full analysis with file references: [`docs/ANALYSIS.md`](docs/ANALYSIS.md).
 

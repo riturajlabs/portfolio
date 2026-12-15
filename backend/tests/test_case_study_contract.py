@@ -152,6 +152,17 @@ NON_WHITESPACE_CODEPOINTS = [
     "\u180e",
     "\u200b",
 ]
+URL_ALLOWED_NON_WHITESPACE_CODEPOINTS = [
+    ("\u180e", "%E1%A0%8E"),
+    ("\u200b", "%E2%80%8B"),
+]
+URL_REJECTED_CONTROL_CODEPOINTS = [
+    "\u001c",
+    "\u001d",
+    "\u001e",
+    "\u001f",
+    "\ufeff",
+]
 
 
 def _boundary_case_study(context_length: int) -> dict:
@@ -552,9 +563,12 @@ def test_urls_reject_shared_whitespace_in_every_position(whitespace: str) -> Non
         assert "url" in _error_text(link)
 
 
-@pytest.mark.parametrize("character", NON_WHITESPACE_CODEPOINTS)
-def test_urls_allow_non_whitespace_codepoints(character: str) -> None:
+@pytest.mark.parametrize(
+    ("character", "encoded"), URL_ALLOWED_NON_WHITESPACE_CODEPOINTS
+)
+def test_urls_allow_non_whitespace_codepoints(character: str, encoded: str) -> None:
     url = f"https://example.com/a{character}b"
+    expected_url = f"https://example.com/a{encoded}b"
     document = _valid_case_study()
     document["outcomes"][0]["evidence"]["url"] = url
     document["gallery"][0]["src"] = url
@@ -562,9 +576,20 @@ def test_urls_allow_non_whitespace_codepoints(character: str) -> None:
 
     case_study = CaseStudy.model_validate(document)
 
-    assert case_study.outcomes[0].evidence.url == url
-    assert case_study.gallery[0].src == url
-    assert case_study.links[0].url == url
+    assert case_study.outcomes[0].evidence.url == expected_url
+    assert case_study.gallery[0].src == expected_url
+    assert case_study.links[0].url == expected_url
+
+
+@pytest.mark.parametrize("character", URL_REJECTED_CONTROL_CODEPOINTS)
+def test_urls_reject_control_codepoints(character: str) -> None:
+    url = f"https://example.com/a{character}b"
+    document = _valid_case_study()
+    document["outcomes"][0]["evidence"]["url"] = url
+    document["gallery"][0]["src"] = url
+    document["links"][0]["url"] = url
+
+    assert "url" in _error_text(document)
 
 
 def test_optional_url_rejects_whitespace_but_normalizes_empty_string() -> None:

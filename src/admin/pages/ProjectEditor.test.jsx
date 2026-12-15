@@ -1476,3 +1476,62 @@ it("ignores a cover-image upload that resolves after the path is edited", async 
   expect(path).toHaveValue("/images/projects/manual.webp");
   expect(screen.queryByText("Image uploaded.")).not.toBeInTheDocument();
 });
+
+it("saves canonical live and github URLs", async () => {
+  const user = setupUser();
+
+  renderEditor();
+  await openProject(user);
+  await pasteInto(user, "Live URL", "HTTPS://EXAMPLE.com");
+  await pasteInto(user, "GitHub URL", "HTTPS://GITHUB.EXAMPLE/Org/Repo");
+  await save(user);
+
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+  const [, body] = put.mock.calls[0];
+  expect(body).toMatchObject({
+    live_url: "https://example.com/",
+    github_url: "https://github.example/Org/Repo",
+  });
+});
+
+it("does not save an invalid live URL", async () => {
+  const user = setupUser();
+
+  renderEditor();
+  await openProject(user);
+  await pasteInto(user, "Live URL", "https://user:pass@example.com/x");
+  await save(user);
+
+  expect(put).not.toHaveBeenCalled();
+  expect(post).not.toHaveBeenCalled();
+  expect(
+    (await screen.findAllByText("Must be a full http(s) URL.")).length,
+  ).toBeGreaterThan(0);
+});
+
+it("serializes bare # live and github URLs to backend empty values", async () => {
+  const user = setupUser();
+
+  renderEditor();
+  await openProject(user);
+  await pasteInto(user, "Live URL", "#");
+  await pasteInto(user, "GitHub URL", "#");
+  await save(user);
+
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+  const [, body] = put.mock.calls[0];
+  expect(body).toMatchObject({ live_url: null, github_url: null });
+  expect(JSON.stringify(body)).not.toContain("#");
+});
+
+it("sends null for empty optional live and github URLs", async () => {
+  const user = setupUser();
+
+  renderEditor();
+  await openProject(user);
+  await save(user);
+
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+  const [, body] = put.mock.calls[0];
+  expect(body).toMatchObject({ live_url: null, github_url: null });
+});

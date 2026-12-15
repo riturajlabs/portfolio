@@ -54,12 +54,19 @@ function payloadFixture() {
     });
 }
 
+const CANONICAL_GENERATED_LIVE_URLS = {
+    "https://stayora-cuh3.onrender.com": "https://stayora-cuh3.onrender.com/",
+    "https://ritu-scientific-calculator.netlify.app":
+        "https://ritu-scientific-calculator.netlify.app/",
+};
+
 function normalizedCaseStudyPayload(payload) {
     return {
         ...payload,
         projects: payload.projects.map((project) => ({
             ...project,
             caseStudy: project.caseStudy ?? null,
+            live: CANONICAL_GENERATED_LIVE_URLS[project.live] ?? project.live,
         })),
     };
 }
@@ -201,6 +208,16 @@ const NON_WHITESPACE_CODEPOINTS = [
     "\u200b",
 ];
 
+const FORBIDDEN_URL_CODEPOINTS = [
+    "\u001c",
+    "\u001d",
+    "\u001e",
+    "\u001f",
+    "\ufeff",
+];
+
+const ALLOWED_URL_FORMAT_CODEPOINTS = ["\u180e", "\u200b"];
+
 function boundaryCaseStudy(contextLength) {
     return {
         schemaVersion: 1,
@@ -235,19 +252,54 @@ function fetchOk(body, { status = 200 } = {}) {
 // =========================================================
 
 describe("resolveContentUrl", () => {
-    it("falls back to the local development backend when unset", () => {
-        expect(resolveContentUrl({})).toBe(DEFAULT_CONTENT_API_URL);
-    });
+    it.each([undefined, null, ""])(
+        "falls back to the local development backend when unset (%s)",
+        (CONTENT_API_URL) => {
+            expect(resolveContentUrl({ CONTENT_API_URL })).toBe(
+                DEFAULT_CONTENT_API_URL
+            );
+        }
+    );
 
-    it("prefers CONTENT_API_URL verbatim", () => {
+    it("accepts a valid http(s) content endpoint verbatim", () => {
         expect(
             resolveContentUrl({ CONTENT_API_URL: "https://x/api/content" })
         ).toBe("https://x/api/content");
+        expect(
+            resolveContentUrl({ CONTENT_API_URL: "http://127.0.0.1:8001/api/content" })
+        ).toBe("http://127.0.0.1:8001/api/content");
     });
 
-    it("ignores a blank CONTENT_API_URL", () => {
-        expect(resolveContentUrl({ CONTENT_API_URL: "   " })).toBe(
-            DEFAULT_CONTENT_API_URL
+    it.each([
+        "https://x",
+        "https://x/",
+        "https://x/api",
+        "https://x/api/content/",
+        "https://x/API/content",
+        "https://x/api/content?x=1",
+        "https://x/api/content#fragment",
+        "https://user:pass@x/api/content",
+        "x/api/content",
+        "//x/api/content",
+        "ftp://x/api/content",
+    ])("rejects non-endpoint CONTENT_API_URL %s", (CONTENT_API_URL) => {
+        expect(() => resolveContentUrl({ CONTENT_API_URL })).toThrow(
+            ContentBuildError
+        );
+    });
+
+    it.each(["   ", " https://x/api/content", "https://x/api/content "])(
+        "rejects whitespace in CONTENT_API_URL %s",
+        (CONTENT_API_URL) => {
+            expect(() => resolveContentUrl({ CONTENT_API_URL })).toThrow(
+                /must not contain whitespace/
+            );
+        }
+    );
+
+    it("rejects a non-string CONTENT_API_URL", () => {
+        expect(() => resolveContentUrl({ CONTENT_API_URL: 42 })).toThrow(
+            ContentBuildError
         );
     });
 });
@@ -687,6 +739,198 @@ describe("validateContent", () => {
 
         expect(() => validateContent(payload)).toThrow(
             "projects[0].live must be null/empty"
+        );
+    });
+
+    it("rejects credentials in an otherwise absolute URL", () => {
+        const payload = payloadFixture();
+        payload.projects[0].live = "https://user:pass@example.com/demo";
+
+        expect(() => validateContent(payload)).toThrow(
+            "projects[0].live must be null/empty"
+        );
+    });
+
+    it("accepts a valid bare email address", () => {
+        const payload = payloadFixture();
+        payload.profile.social.email = "dev+tag@example.com";
+
+        expect(validateContent(payload).profile.social.email).toBe(
+            "dev+tag@example.com"
+        );
+    });
+
+    it.each([
+        "not-an-email",
+        "someone@example",
+        "someone@@example.com",
+        "mailto:someone@example.com",
+        "someone@example.com?subject=Hello%0D%0ABcc:evil@example.com",
+        "someone@example.com?subject=%ZZ",
+        "someone@example.com?subject=Hello",
+        "someone@example.com#frag",
+        "a/b@example.com",
+    ])("rejects malformed email address %s", (email) => {
+        const payload = payloadFixture();
+        payload.profile.social.email = email;
+
+        expect(() => validateContent(payload)).toThrow(
+            "profile.social.email must be an email address"
+        );
+    });
+
+    it("rejects whitespace in an email address", () => {
+        const payload = payloadFixture();
+        payload.profile.social.email = " someone@example.com";
+
+        expect(() => validateContent(payload)).toThrow(
+            "profile.social.email must be an email address"
+        );
+    });
+
+    it("preserves optional Person.email semantics", () => {
+        const payload = payloadFixture();
+        payload.seo.person.email = null;
+
+        expect(validateContent(payload).seo.person.email).toBeNull();
+    });
+
+    it("validates a bare Person.email address", () => {
+        const payload = payloadFixture();
+        payload.seo.person.email = "dev+tag@example.com";
+
+        expect(validateContent(payload).seo.person.email).toBe(
+            "dev+tag@example.com"
+        );
+    });
+
+    it.each([
+        "not-an-email",
+        "mailto:someone@example.com",
+        "someone@example.com?subject=Hello",
+        "someone@example.com#frag",
+        "a/b@example.com",
+    ])("rejects malformed Person.email %s", (email) => {
+        const payload = payloadFixture();
+        payload.seo.person.email = email;
+
+        expect(() => validateContent(payload)).toThrow(
+            "seo.person.email must be a bare email address or null"
+        );
+    });
+
+    it("normalizes uppercase HTTP(S) schemes at content boundaries", () => {
+        const payload = payloadFixture();
+        payload.profile.resume = "HTTPS://example.com/resume.pdf";
+        payload.profile.social.github = "HTTPS://github.com/riturajlabs";
+        payload.projects[0].live = "HTTPS://example.com/demo";
+        payload.projects[0].image = "HTTPS://media.example.com/project.webp";
+        payload.seo.image = "HTTPS://media.example.com/og.webp";
+        payload.seo.sameAs[0] = "HTTPS://github.com/riturajlabs";
+        payload.certifications[0].credential_url = "HTTPS://example.com/cert";
+
+        const result = validateContent(payload);
+
+        expect(result.profile.resume).toBe("https://example.com/resume.pdf");
+        expect(result.profile.social.github).toBe("https://github.com/riturajlabs");
+        expect(result.projects[0].live).toBe("https://example.com/demo");
+        expect(result.projects[0].image).toBe("https://media.example.com/project.webp");
+        expect(result.seo.image).toBe("https://media.example.com/og.webp");
+        expect(result.seo.sameAs[0]).toBe("https://github.com/riturajlabs");
+        expect(result.certifications[0].credential_url).toBe("https://example.com/cert");
+    });
+
+    it("canonicalizes bare-host URLs at content boundaries", () => {
+        const payload = payloadFixture();
+        payload.profile.social.github = "HTTPS://GITHUB.EXAMPLE";
+        payload.projects[0].live = "https://demo.example";
+        payload.certifications[0].credential_url = "HTTPS://CERT.EXAMPLE";
+        payload.seo.image = "HTTPS://MEDIA.EXAMPLE";
+
+        const result = validateContent(payload);
+
+        expect(result.profile.social.github).toBe("https://github.example/");
+        expect(result.projects[0].live).toBe("https://demo.example/");
+        expect(result.certifications[0].credential_url).toBe("https://cert.example/");
+        expect(result.seo.image).toBe("https://media.example/");
+    });
+
+    it("distinguishes committed snapshot URLs from build-time canonicalization", () => {
+        const expected = [
+            ["stayora", "https://stayora-cuh3.onrender.com/"],
+            ["scientific-calculator", "https://ritu-scientific-calculator.netlify.app/"],
+        ];
+        const result = validateContent(payloadFixture());
+
+        for (const [slug, canonical] of expected) {
+            const committed = generated.projects.find((project) => project.slug === slug);
+            const validated = result.projects.find((project) => project.slug === slug);
+
+            expect([canonical.replace(/\/$/, ""), canonical]).toContain(committed.live);
+            expect(validated.live).toBe(canonical);
+        }
+    });
+
+    it("preserves null and empty optional URL shapes", () => {
+        const payload = payloadFixture();
+        payload.projects[0].live = "";
+        payload.projects[0].github = null;
+        payload.certifications[0].credential_url = "";
+
+        const result = validateContent(payload);
+
+        expect(result.projects[0].live).toBe("");
+        expect(result.projects[0].github).toBeNull();
+        expect(result.certifications[0].credential_url).toBe("");
+    });
+
+    it("rejects bare hashes in optional external URL fields", () => {
+        const projectPayload = payloadFixture();
+        projectPayload.projects[0].github = "#";
+        expect(() => validateContent(projectPayload)).toThrow(
+            "projects[0].github must be null/empty or an absolute http(s) URL."
+        );
+
+        const certificationPayload = payloadFixture();
+        certificationPayload.certifications[0].credential_url = "#";
+        expect(() => validateContent(certificationPayload)).toThrow(
+            "certifications[0].credential_url must be null or an absolute http(s) URL."
+        );
+    });
+
+    it("rejects known production resume URLs during Vercel Preview content validation", () => {
+        const previous = process.env.VERCEL_ENV;
+        process.env.VERCEL_ENV = "preview";
+
+        try {
+            for (const url of [
+                "https://portfolio-api-j7xc.onrender.com/api/resume",
+                "https://riturajlabs.vercel.app/api/resume",
+            ]) {
+                const payload = payloadFixture();
+                payload.profile.resume = url;
+                expect(() => validateContent(payload)).toThrow(
+                    "profile.resume must not target a known production origin for Vercel Preview builds."
+                );
+            }
+
+            const externalPayload = payloadFixture();
+            externalPayload.profile.resume = "https://cdn.example.com/resume.pdf";
+            expect(validateContent(externalPayload).profile.resume).toBe(
+                "https://cdn.example.com/resume.pdf"
+            );
+        } finally {
+            if (previous === undefined) delete process.env.VERCEL_ENV;
+            else process.env.VERCEL_ENV = previous;
+        }
+    });
+
+    it("rejects a project slug longer than 80 characters", () => {
+        const payload = payloadFixture();
+        payload.projects[0].slug = "a".repeat(81);
+
+        expect(() => validateContent(payload)).toThrow(
+            "projects[0].slug must match ^[a-z0-9]+(?:-[a-z0-9]+)*$ and be at most 80 characters"
         );
     });
 
@@ -1205,8 +1449,32 @@ describe("caseStudy validation", () => {
         }
     );
 
-    it.each(NON_WHITESPACE_CODEPOINTS)(
-        "allows non-whitespace U+%s in URLs",
+    it.each(FORBIDDEN_URL_CODEPOINTS)(
+        "rejects control or whitespace U+%s in URLs",
+        (character) => {
+            const url = `https://example.com/a${character}b`;
+            const evidence = caseStudyFixture();
+            evidence.outcomes[0].evidence.url = url;
+            expect(() =>
+                validateContent(payloadWithCaseStudy(evidence))
+            ).toThrow("outcomes[0].evidence.url must be an absolute http(s) URL");
+
+            const image = caseStudyFixture();
+            image.gallery[0].src = url;
+            expect(() =>
+                validateContent(payloadWithCaseStudy(image))
+            ).toThrow("gallery[0].src must be an absolute http(s) URL");
+
+            const link = caseStudyFixture();
+            link.links[0].url = url;
+            expect(() =>
+                validateContent(payloadWithCaseStudy(link))
+            ).toThrow("links[0].url must be an absolute http(s) URL");
+        }
+    );
+
+    it.each(ALLOWED_URL_FORMAT_CODEPOINTS)(
+        "allows format U+%s in URL paths",
         (character) => {
             const url = `https://example.com/a${character}b`;
             const caseStudy = caseStudyFixture();
@@ -1231,6 +1499,12 @@ describe("caseStudy validation", () => {
         whitespaceOnly.outcomes[0].evidence.url = "\u0085";
         expect(() =>
             validateContent(payloadWithCaseStudy(whitespaceOnly))
+        ).toThrow("outcomes[0].evidence.url must be an absolute http(s) URL");
+
+        const hash = caseStudyFixture();
+        hash.outcomes[0].evidence.url = "#";
+        expect(() =>
+            validateContent(payloadWithCaseStudy(hash))
         ).toThrow("outcomes[0].evidence.url must be an absolute http(s) URL");
     });
 

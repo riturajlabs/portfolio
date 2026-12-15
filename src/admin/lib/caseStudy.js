@@ -1,5 +1,9 @@
 import { validateCaseStudyDocument } from "../../lib/content.js";
-import { normalizeFieldPath } from "./validators.js";
+import {
+  normalizeCaseStudyUrls,
+  normalizeFieldPath,
+  normalizeUrlValue,
+} from "./validators.js";
 
 export const CASE_STUDY_FIELD = "case_study";
 const CASE_STUDY_CAMEL_FIELD = "caseStudy";
@@ -207,7 +211,10 @@ export function setCaseStudyRawText(draft, rawText) {
     rawParseError: parsed.error,
     rawProblems: parsed.error
       ? []
-      : validateCaseStudyDocument(parsed.value, CASE_STUDY_FIELD),
+      : validateCaseStudyDocument(
+          normalizeOptionalEvidenceUrls(parsed.value),
+          CASE_STUDY_FIELD
+        ),
     unsupportedSchemaVersion: parsed.error
       ? null
       : unsupportedCaseStudyVersion(parsed.value),
@@ -480,13 +487,16 @@ export function buildCaseStudyPayload({ draft, isEditing = false } = {}) {
   }
 
   if (draft.mode === "structured") {
-    const prepared = pruneCaseStudyDocument(
-      draft.value ?? { schemaVersion: CASE_STUDY_SCHEMA_VERSION }
+    const validationValue = normalizeOptionalEvidenceUrls(
+      pruneCaseStudyDocument(
+        draft.value ?? { schemaVersion: CASE_STUDY_SCHEMA_VERSION }
+      )
     );
-    const problems = validateCaseStudyDocument(prepared, CASE_STUDY_FIELD);
+    const problems = validateCaseStudyDocument(validationValue, CASE_STUDY_FIELD);
     if (problems.length > 0) {
       return payloadResult({ ok: false, problems });
     }
+    const prepared = normalizeCaseStudyUrls(validationValue);
     if (isEditing && deepEqual(prepared, draft.baseline)) {
       return payloadResult({});
     }
@@ -512,17 +522,45 @@ export function buildCaseStudyPayload({ draft, isEditing = false } = {}) {
       });
     }
 
-    const problems = validateCaseStudyDocument(parsed.value, CASE_STUDY_FIELD);
+    const validationValue = normalizeOptionalEvidenceUrls(parsed.value);
+    const problems = validateCaseStudyDocument(validationValue, CASE_STUDY_FIELD);
     if (problems.length > 0) {
       return payloadResult({ ok: false, problems });
     }
-    if (isEditing && deepEqual(parsed.value, draft.baseline)) {
+    const prepared = normalizeCaseStudyUrls(validationValue);
+    if (isEditing && deepEqual(prepared, draft.baseline)) {
       return payloadResult({});
     }
-    return payloadResult({ include: true, value: parsed.value });
+    return payloadResult({ include: true, value: prepared });
   }
 
   throw new TypeError(`Unknown case-study draft mode: ${String(draft.mode)}`);
+}
+
+function normalizeOptionalEvidenceUrls(caseStudy) {
+  if (!plainObject(caseStudy) || !Array.isArray(caseStudy.outcomes)) {
+    return caseStudy;
+  }
+
+  return {
+    ...caseStudy,
+    outcomes: caseStudy.outcomes.map((outcome) => {
+      if (
+        !plainObject(outcome) ||
+        !plainObject(outcome.evidence) ||
+        !("url" in outcome.evidence)
+      ) {
+        return outcome;
+      }
+      return {
+        ...outcome,
+        evidence: {
+          ...outcome.evidence,
+          url: normalizeUrlValue(outcome.evidence.url),
+        },
+      };
+    }),
+  };
 }
 
 function payloadResult({

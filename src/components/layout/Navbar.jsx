@@ -5,6 +5,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import ThemeToggle from "./ThemeToggle";
 import useScrollSpy from "../../hooks/useScrollSpy";
 import { profile } from "../../lib/publicContent";
+import { resolvePublicResumeUrl } from "../../lib/resumeUrl.js";
 import "../../styles/navbar.css";
 
 const navigation = [
@@ -12,18 +13,21 @@ const navigation = [
     { id: "about", label: "About" },
     { id: "skills", label: "Skills" },
     { id: "projects", label: "Projects" },
-    { id: "github", label: "GitHub" },
-    { id: "certifications", label: "Certifications" },
-    { id: "blog", label: "Blog" },
     { id: "contact", label: "Contact" },
 ];
+
+const NAV_SECTION_IDS = navigation.map(({ id }) => id);
 
 function Navbar() {
     const [menuOpen, setMenuOpen] = useState(false);
     const [scrolled, setScrolled] = useState(false);
-    const [activeSection, setActiveSection] = useScrollSpy("home");
+    const [activeSection, setActiveSection] = useScrollSpy(
+        "home",
+        NAV_SECTION_IDS
+    );
     const menuButtonRef = useRef(null);
     const menuPanelRef = useRef(null);
+    const resumeUrl = resolvePublicResumeUrl(profile.resume);
 
     // Navbar background on scroll
     useEffect(() => {
@@ -131,14 +135,16 @@ function Navbar() {
                     <div className="navbar-actions">
                         <ThemeToggle />
 
-                        <a
-                            href={profile.resume}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="resume-btn d-none d-lg-inline-flex"
-                        >
-                            Resume
-                        </a>
+                        {resumeUrl && (
+                            <a
+                                href={resumeUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="resume-btn d-none d-lg-inline-flex"
+                            >
+                                Resume
+                            </a>
+                        )}
 
                         <button
                             ref={menuButtonRef}
@@ -209,14 +215,16 @@ function Navbar() {
                                     </a>
                                 ))}
 
-                                <a
-                                    href={profile.resume}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="mobile-resume"
-                                >
-                                    Download Resume
-                                </a>
+                                {resumeUrl && (
+                                    <a
+                                        href={resumeUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="mobile-resume"
+                                    >
+                                        Download Resume
+                                    </a>
+                                )}
                             </div>
                         </motion.div>
                     )}

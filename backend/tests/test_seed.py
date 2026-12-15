@@ -20,6 +20,7 @@ Covered here:
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from app.services.seed import _normalize_snapshot_urls
 from db.seed import (
     DEFAULT_SNAPSHOT,
     SeedEnvironmentError,
@@ -56,33 +58,142 @@ def _snapshot() -> Any:
     return validate_snapshot(load_snapshot(DEFAULT_SNAPSHOT))
 
 
+CASE_STUDY_SLUG = "webchat-ai"
+
+
+def _valid_case_study(role: str = "Full-stack engineer") -> dict[str, Any]:
+    return {
+        "schemaVersion": 1,
+        "role": role,
+        "timeline": {"label": "Build", "start": "2025-01", "end": "2025-06"},
+        "team": {"size": 1, "roles": ["Engineer"]},
+        "problem": {"summary": "Users could not find relevant project detail."},
+        "constraints": ["No dedicated backend team."],
+        "approach": [{"heading": "Approach", "body": "We shipped an incremental migration."}],
+        "architecture": {
+            "summary": "FastAPI services write JSONB documents read by the public API.",
+            "components": [{"name": "API", "role": "Persist and serve content"}],
+            "diagram": {
+                "src": "/images/projects/webchat-ai.webp",
+                "alt": "Architecture diagram",
+                "width": 1200,
+                "height": 630,
+            },
+        },
+        "keyDecisions": [
+            {"decision": "Use JSONB", "rationale": "Keep nested case-study data together."}
+        ],
+        "challenges": [
+            {"problem": "Presence mattered.", "resolution": "Track model_fields_set."}
+        ],
+        "outcomes": [
+            {
+                "kind": "qualitative",
+                "statement": "Case studies now survive seeding.",
+                "evidence": {"status": "unverified", "note": "Observed in tests."},
+            }
+        ],
+        "learnings": ["Idempotency fingerprints must include case studies."],
+        "gallery": [
+            {
+                "src": "/images/projects/webchat-ai.webp",
+                "alt": "Gallery image",
+                "width": 1200,
+                "height": 630,
+                "caption": "Result",
+            }
+        ],
+        "links": [
+            {"label": "Demo", "url": "https://EXAMPLE.com/Demo", "kind": "demo"}
+        ],
+    }
+
+
+def _snapshot_with_case_study(slug: str, case_study: dict[str, Any] | None) -> Any:
+    snapshot = load_snapshot(DEFAULT_SNAPSHOT)
+    project = next(item for item in snapshot["projects"] if item["slug"] == slug)
+    project["caseStudy"] = case_study
+    return validate_snapshot(snapshot)
+
+
+def _snapshot_without_case_study(slug: str) -> Any:
+    snapshot = load_snapshot(DEFAULT_SNAPSHOT)
+    project = next(item for item in snapshot["projects"] if item["slug"] == slug)
+    project.pop("caseStudy", None)
+    return validate_snapshot(snapshot)
+
+
+async def _stored_case_study(engine: AsyncEngine, slug: str) -> Any:
+    async with engine.connect() as connection:
+        result = await connection.execute(
+            text("SELECT case_study FROM project WHERE slug = :slug"), {"slug": slug}
+        )
+        return result.scalar_one()
+
+
+async def _set_stored_case_study(
+    engine: AsyncEngine, slug: str, case_study: dict[str, Any]
+) -> None:
+    async with engine.begin() as connection:
+        await connection.execute(
+            text(
+                "UPDATE project SET case_study = CAST(:case_study AS jsonb) "
+                "WHERE slug = :slug"
+            ),
+            {"case_study": json.dumps(case_study), "slug": slug},
+        )
+
+
+async def _project_business_row(engine: AsyncEngine, slug: str) -> tuple[Any, ...]:
+    async with engine.connect() as connection:
+        result = await connection.execute(
+            text(
+                "SELECT title, short_description, long_description, image, "
+                "image_width, image_height, image_alt, category, tech_stack, "
+                "status, featured, indexable, display_order, live_url, "
+                "github_url, seo_title, seo_description "
+                "FROM project WHERE slug = :slug"
+            ),
+            {"slug": slug},
+        )
+        return tuple(result.one())
+
+
 async def _count(engine: AsyncEngine, table: str) -> int:
     async with engine.connect() as connection:
         result = await connection.execute(text(f"SELECT count(*) FROM {table}"))
         return int(result.scalar_one())
 
 
-async def _fingerprint(engine: AsyncEngine) -> list[tuple[str, list[tuple[Any, ...]]]]:
-    """Every seeded row's business columns plus both timestamps.
+_FINGERPRINT_COLUMNS = {
+    "site_profile": "name, resume",
+    "project": "slug, title, case_study::text",
+    "skill_category": "name, icon_key",
+    "skill": "category_id, name",
+    "certification": "title, issuer",
+}
+_FINGERPRINT_ORDER = {
+    "site_profile": "",
+    "project": "ORDER BY slug",
+    "skill_category": "ORDER BY name",
+    "skill": "ORDER BY category_id, name",
+    "certification": "ORDER BY title, issuer",
+}
 
-    Equality of two fingerprints taken after two runs is the strongest possible
-    idempotency statement: not merely "same values" but "the database does not
-    know a second run happened".
+
+async def _fingerprint(
+    engine: AsyncEngine, *, include_timestamps: bool = True
+) -> list[tuple[str, list[tuple[Any, ...]]]]:
+    """Every seeded row's business columns, optionally plus both timestamps.
+
+    Equality of two timestamped fingerprints taken after two runs is the
+    strongest possible idempotency statement: not merely "same values" but
+    "the database does not know a second run happened".
     """
+    suffix = ", created_at, updated_at" if include_timestamps else ""
     queries = {
-        "site_profile": "SELECT name, resume, created_at, updated_at FROM site_profile",
-        "project": "SELECT slug, title, created_at, updated_at FROM project ORDER BY slug",
-        "skill_category": (
-            "SELECT name, icon_key, created_at, updated_at FROM skill_category ORDER BY name"
-        ),
-        "skill": (
-            "SELECT category_id, name, created_at, updated_at "
-            "FROM skill ORDER BY category_id, name"
-        ),
-        "certification": (
-            "SELECT title, issuer, created_at, updated_at "
-            "FROM certification ORDER BY title, issuer"
-        ),
+        name: f"SELECT {columns}{suffix} FROM {name} {_FINGERPRINT_ORDER[name]}"
+        for name, columns in _FINGERPRINT_COLUMNS.items()
     }
     fingerprint: list[tuple[str, list[tuple[Any, ...]]]] = []
     async with engine.connect() as connection:
@@ -388,7 +499,7 @@ async def test_api_payload_deep_equals_snapshot(
     payload = response.json()
     payload.pop("meta", None)  # generated per request (API.md §5.1.4)
 
-    snapshot = load_snapshot(DEFAULT_SNAPSHOT)
+    snapshot = _normalize_snapshot_urls(load_snapshot(DEFAULT_SNAPSHOT))
     snapshot.pop("_migration", None)  # extractor bookkeeping
 
     _assert_deep_equal(snapshot, payload)
@@ -399,3 +510,146 @@ async def test_preflight_refuses_an_unmigrated_database(
 ) -> None:
     with pytest.raises(SeedEnvironmentError, match="alembic"):
         await preflight(unmigrated_database_url)
+
+
+def test_validate_snapshot_preserves_case_study_field_presence() -> None:
+    present = _snapshot_with_case_study(CASE_STUDY_SLUG, None)
+    missing = _snapshot_without_case_study(CASE_STUDY_SLUG)
+    present_project = next(item for item in present.projects if item.slug == CASE_STUDY_SLUG)
+    missing_project = next(item for item in missing.projects if item.slug == CASE_STUDY_SLUG)
+
+    assert present_project.caseStudy is None
+    assert "caseStudy" in present_project.model_fields_set
+    assert missing_project.caseStudy is None
+    assert "caseStudy" not in missing_project.model_fields_set
+
+
+async def test_seed_persists_new_project_case_study(
+    engine: AsyncEngine, test_database_url: str
+) -> None:
+    report = await run_seed(
+        test_database_url,
+        _snapshot_with_case_study(CASE_STUDY_SLUG, _valid_case_study("Maintainer")),
+    )
+    assert report["project"].inserted == EXPECTED_COUNTS["project"]
+
+    stored = await _stored_case_study(engine, CASE_STUDY_SLUG)
+    assert stored["schemaVersion"] == 1
+    assert stored["role"] == "Maintainer"
+    assert stored["timeline"]["start"] == "2025-01"
+    assert stored["team"]["size"] == 1
+    assert stored["problem"]["summary"] == "Users could not find relevant project detail."
+    assert stored["architecture"]["diagram"]["src"] == "/images/projects/webchat-ai.webp"
+    assert stored["keyDecisions"][0]["decision"] == "Use JSONB"
+    assert stored["challenges"][0]["problem"] == "Presence mattered."
+    assert stored["outcomes"][0]["evidence"]["status"] == "unverified"
+    assert stored["learnings"] == ["Idempotency fingerprints must include case studies."]
+    assert stored["gallery"][0]["caption"] == "Result"
+    assert stored["links"][0]["url"] == "https://example.com/Demo"
+
+
+@pytest.mark.parametrize("snapshot_case_study", ["absent", "null", "non-null"])
+async def test_seed_preserves_existing_cms_case_study_for_snapshot_values(
+    snapshot_case_study: str,
+    engine: AsyncEngine,
+    test_database_url: str,
+) -> None:
+    await run_seed(
+        test_database_url,
+        _snapshot_with_case_study(CASE_STUDY_SLUG, _valid_case_study("Initial")),
+    )
+    cms_case_study = _valid_case_study("CMS-owned")
+    await _set_stored_case_study(engine, CASE_STUDY_SLUG, cms_case_study)
+    before = await _project_business_row(engine, CASE_STUDY_SLUG)
+    before_fingerprint = await _fingerprint(engine)
+
+    if snapshot_case_study == "absent":
+        snapshot = _snapshot_without_case_study(CASE_STUDY_SLUG)
+    elif snapshot_case_study == "null":
+        snapshot = _snapshot_with_case_study(CASE_STUDY_SLUG, None)
+    else:
+        snapshot = _snapshot_with_case_study(
+            CASE_STUDY_SLUG, _valid_case_study("Snapshot-owned")
+        )
+
+    for _ in range(2):
+        report = await run_seed(test_database_url, snapshot)
+        assert report["project"].updated == 0
+        assert report["project"].unchanged == EXPECTED_COUNTS["project"]
+        assert await _stored_case_study(engine, CASE_STUDY_SLUG) == cms_case_study
+        assert await _project_business_row(engine, CASE_STUDY_SLUG) == before
+        assert await _fingerprint(engine) == before_fingerprint
+
+
+@pytest.mark.parametrize("snapshot_case_study", ["absent", "null"])
+async def test_seed_new_project_without_case_study_stays_null(
+    snapshot_case_study: str,
+    engine: AsyncEngine,
+    test_database_url: str,
+) -> None:
+    snapshot = (
+        _snapshot_without_case_study(CASE_STUDY_SLUG)
+        if snapshot_case_study == "absent"
+        else _snapshot_with_case_study(CASE_STUDY_SLUG, None)
+    )
+    report = await run_seed(test_database_url, snapshot)
+    assert report["project"].inserted == EXPECTED_COUNTS["project"]
+    assert await _stored_case_study(engine, CASE_STUDY_SLUG) is None
+
+
+async def test_seed_rejects_invalid_case_study_before_writes(engine: AsyncEngine) -> None:
+    snapshot = load_snapshot(DEFAULT_SNAPSHOT)
+    project = next(item for item in snapshot["projects"] if item["slug"] == CASE_STUDY_SLUG)
+    project["caseStudy"] = {"schemaVersion": 2}
+
+    with pytest.raises(SeedError):
+        validate_snapshot(snapshot)
+
+    assert await _count(engine, "project") == 0
+
+
+async def test_seed_preserves_existing_case_study_on_case_study_only_snapshot_change(
+    engine: AsyncEngine, test_database_url: str
+) -> None:
+    """Existing case studies are CMS-owned: reseed must not overwrite them."""
+    first_data = _snapshot_with_case_study(CASE_STUDY_SLUG, _valid_case_study("First"))
+    await run_seed(test_database_url, first_data)
+    first_stored = await _stored_case_study(engine, CASE_STUDY_SLUG)
+    first = await _fingerprint(engine, include_timestamps=False)
+
+    second_data = _snapshot_with_case_study(CASE_STUDY_SLUG, _valid_case_study("Second"))
+    report = await run_seed(test_database_url, second_data)
+    assert report["project"].updated == 0
+    assert report["project"].unchanged == EXPECTED_COUNTS["project"]
+    assert await _stored_case_study(engine, CASE_STUDY_SLUG) == first_stored
+    second = await _fingerprint(engine, include_timestamps=False)
+
+    assert second == first
+
+    report = await run_seed(test_database_url, second_data)
+    assert report["project"].updated == 0
+    third = await _fingerprint(engine, include_timestamps=False)
+    assert third == second
+
+
+async def test_seed_failure_rolls_back_case_study_and_unrelated_changes(
+    engine: AsyncEngine, test_database_url: str
+) -> None:
+    await run_seed(
+        test_database_url,
+        _snapshot_with_case_study(CASE_STUDY_SLUG, _valid_case_study("Before")),
+    )
+    before_case_study = await _stored_case_study(engine, CASE_STUDY_SLUG)
+    before_row = await _project_business_row(engine, CASE_STUDY_SLUG)
+
+    data = _snapshot_with_case_study(CASE_STUDY_SLUG, _valid_case_study("After"))
+    target = next(item for item in data.projects if item.slug == CASE_STUDY_SLUG)
+    target.description = "Changed description"
+    data.projects[-1].slug = "Bad Slug!"
+
+    with pytest.raises(SQLAlchemyError):
+        await run_seed(test_database_url, data)
+
+    assert await _count(engine, "project") == EXPECTED_COUNTS["project"]
+    assert await _stored_case_study(engine, CASE_STUDY_SLUG) == before_case_study
+    assert await _project_business_row(engine, CASE_STUDY_SLUG) == before_row

@@ -17,7 +17,6 @@ function Footer() {
         { name: "Skills", link: "#skills" },
         { name: "GitHub", link: "#github" },
         { name: "Certifications", link: "#certifications" },
-        { name: "Blog", link: "#blog" },
     ];
 
    

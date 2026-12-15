@@ -132,11 +132,12 @@ Configured in `vercel.json` and verified on the live domain:
   origins** (`scheme://host[:port]`) — a path, query, fragment, missing scheme or
   missing host is rejected at startup rather than silently excluded. Trailing
   slashes and stray commas are tolerated.
-* `ai_service` treats `"*"` as a loud warning plus `allow_credentials = False`
-  (browsers reject wildcard + credentials together).
+* `ai_service` now refuses `"*"` in production/staging and allows it elsewhere
+  only with a loud warning plus `allow_credentials = False`. Origins with a path,
+  query, fragment, missing scheme, or missing host are rejected at startup.
 
-**Tightened for `backend/`, Phase 3.** `ai_service`'s warning is not enough for the
-service that serves the site's content, so `backend` refuses to start instead:
+**Tightened for `backend/`, Phase 3.** The backend refuses a wildcard in
+production/staging as well:
 
 * `ALLOWED_ORIGINS` must not contain `*` when `ENVIRONMENT` is **`production` or
   `staging`**. Staging is included because it is publicly reachable and normally
@@ -156,10 +157,9 @@ origin, and `POST` preflighting.
 **Gap:** `/api/contact` is intentionally **not** key-verified and is no longer
 covered by the edge matcher. See §2.5.
 
-**Assessment:** the chat path is correctly locked down; the wildcard path is guarded.
-
-**Gap (TARGET):** `allow_methods=["*"]` and `allow_headers=["*"]` are broader than
-necessary. `API.md` §8 narrows both.
+**Assessment:** the chat path is correctly locked down; the wildcard path is
+guarded. Methods and headers are narrowed to the actual browser flows in both
+services (`GET`/no custom headers for backend, `POST`/`Content-Type` for chat).
 
 ## 2.4 Rate limiting
 
@@ -178,42 +178,25 @@ Both handlers return `429` with `Retry-After`; the backend also sets
 **Gap:** in-memory store — per-instance. Acceptable on a single-instance Render
 service. **TARGET** keeps this and does not add Redis (ADR-014).
 
-## 2.5 Auth verification is chat-only
+## 2.5 API-key authentication is chat-only
 
-| Endpoint | `verify_api_key` applied? | Evidence |
+| Endpoint | API-key or identity gate | Evidence |
 |---|---|---|
-| `POST /chat` | **Yes** | `ai_service/chat.py:24` — router-level `Depends(verify_api_key)` |
-| `POST /chat/stream` | **Yes** | Same router |
-| `POST /api/contact` | **No** | `backend/app/routes/contact.py` — no `dependencies` |
-| `GET /api/github` | **No** | `backend/app/routes/github.py` — no `dependencies` (intentional; public data) |
-| `GET /health`, `/ready` | **No** | `ai_service/app.py:113-127` (intentional) |
+| `POST /chat` | `X-API-Key` required | `ai_service/chat.py:24` — router-level `Depends(verify_api_key)` |
+| `POST /chat/stream` | `X-API-Key` required | Same router |
+| `POST /api/contact` | Signed edge identity required in strict mode | `backend/app/security/contact_edge_identity.py`; Vercel signer in `middleware.js` |
+| `GET /api/github` | Public | `backend/app/routes/github.py` |
+| `GET /health`, `/ready` | Public | `ai_service/app.py:113-127` |
 
-**Finding.** `/api/contact` is public: `middleware.js` no longer lists it in its
-matcher, so no `X-API-Key` is injected and none would be read. The endpoint is
-reachable directly at `https://portfolio-api-j7xc.onrender.com/api/contact`, bypassing
-Vercel and the edge entirely. Its only controls are the 5/min IP rate limit and
-the honeypot. (Before the 2026-10-10 cleanup the matcher did cover it and inject a
-header nothing verified; that coupling only made an unset `BACKEND_API_KEY`
-return `503` for contact, so it was removed.)
-
-**Severity: medium.** Impact is outbound email via Resend (a spam relay from
-the portfolio's domain, and quota consumption on the owner's Resend account) —
-not data exposure.
-
-**Fix (one line, not in this migration's scope)**
-
-```python
-# backend/app/routes/contact.py (Phase 8)
-router = APIRouter(
-    prefix="/api",
-    tags=["contact"],
-    dependencies=[Depends(verify_api_key)],
-)
-```
-
-**Why it is not applied here:** it changes a public endpoint's behaviour, and
-`MIGRATION.md` Phase 8's mandate is to preserve request/response behaviour
-exactly. It is recorded as a separate, one-line, independently revertible fix.
+Contact remains publicly submittable through Vercel and does not use
+`BACKEND_API_KEY`. Vercel signs a canonical client IP with the dedicated
+`CONTACT_EDGE_SIGNING_SECRET` (Production) or
+`CONTACT_PREVIEW_EDGE_SIGNING_SECRET` (Preview); the backend verifies the assertion before
+limiting or accessing the contact handler. `CONTACT_REQUIRE_SIGNED_EDGE_IDENTITY`
+must be `true` in production. Direct-origin requests without a valid assertion
+are rejected, and unsigned forwarded-IP headers are never used for contact
+rate-limit identity. When strict mode is disabled for local/transition use, the
+socket peer is used instead.
 
 ## 2.6 Development auth bypass
 
@@ -254,6 +237,24 @@ and it must stay unset or `production`.
 | Contact `name` / `email` / `subject`(optional) / `message` | 2–80 / valid email ≤254 / 3–150 (server stores `Portfolio contact: {name}` when omitted) / 10–2000 | `backend/app/routes/contact.py` |
 | Contact `website` | honeypot; non-empty ⇒ silent `200`, nothing stored | `backend/app/routes/contact.py` |
 
+**Bootstrap body cap.** `POST /api/admin/bootstrap` enforces a 1 MiB raw-body
+cap in `BootstrapPayloadLimitMiddleware` before FastAPI parses JSON. The
+implementation accumulates the body in a `bytearray` and then replays it as one
+immutable `bytes` value, so an accepted request briefly holds about **2 MiB of
+application-owned buffers** — roughly `2 × N MiB` for `N` concurrent accepted
+bootstrap requests, before Pydantic models and route work. Oversized declared
+lengths are refused before any body bytes are read; malformed or conflicting
+declarations fall back to the stream cap. Empty ASGI chunks do not increase the
+buffer, and a disconnect stops the read without invoking the route. Uvicorn
+0.52.0 has a 5 s keep-alive idle timeout and h11 incomplete-event framing limits,
+but no per-request body-read deadline: the cap bounds memory, not the duration
+of a slowly streamed connection.
+
+**Public GitHub projection.** `GET /api/github` returns a fixed allow-list of
+public profile and repository fields. Upstream-only metadata such as `owner`,
+`company`, `node_id` and `permissions`, and the raw upstream response body, are
+never returned. Contract tests assert the exact key set and the unchanged error
+envelopes.
 
 ## 2.8 Anti-automation
 
@@ -367,17 +368,43 @@ to be designed, not guessed.
 **TARGET:** report-only CSP first (`Content-Security-Policy-Report-Only`),
 observe violations, then enforce. Deferred with a named trigger.
 
-## 3.5 `/api/contact` is public
+## 3.5 Signed identity for `/api/contact`
 
-**Detailed in §2.5.** The edge matcher no longer covers `/api/contact` and the
-backend verifies no key on it. Rate limiting and the honeypot are the only
-controls.
+Vercel middleware matches `POST /api/contact`, removes any caller-supplied
+contact assertion headers, obtains the client IP through `ipAddress(request)`,
+and signs the canonical IP with the dedicated contact HMAC key. The backend
+validates the version, configured key ID, canonical IP, timestamp (60-second
+window), method, exact path, one-time nonce, and HMAC using constant-time
+comparison. It passes only the verified IP to the existing 5/minute limiter.
+The middleware returns `503` if its signing configuration or client IP is
+unavailable; strict backend mode rejects missing or invalid assertions with
+`403`. Neither side logs the assertion or secret.
 
-**Severity: medium** — an outbound-email abuse vector from the portfolio's
-sender domain. **Fix:** one line in `backend/app/routes/contact.py` (add
-`dependencies=[Depends(verify_api_key)]`, with the backend reading the same
-secret) and re-add `/api/contact` to the matcher. Not applied because it changes
-public endpoint behaviour and the secret scope.
+The backend key map, `CONTACT_EDGE_SIGNING_KEYS`, is a JSON object of key IDs
+to secrets (each at least 32 UTF-8 bytes). Vercel Production uses
+`CONTACT_EDGE_KEY_ID` and `CONTACT_EDGE_SIGNING_SECRET`; these are independent
+of `BACKEND_API_KEY`. Vercel Preview uses the separate
+`CONTACT_PREVIEW_EDGE_KEY_ID` and `CONTACT_PREVIEW_EDGE_SIGNING_SECRET` pair and
+never falls back to the Production pair. Cryptographic independence is verified
+through Vercel environment scoping and the staging backend key map, not by
+comparing secret values. Never reuse `BACKEND_API_KEY` as a contact signing
+secret. For rotation, add the new key ID and
+secret to the backend map while retaining the old entry, deploy the backend,
+switch Vercel to the new ID/secret, verify a staging request, then remove the old
+entry after the 60 second assertion window and successful deployment
+verification.
+
+The `@vercel/functions` accessor reads `x-real-ip`; Vercel documents it as the
+public client IP calculated by its proxy ([request-header documentation](https://vercel.com/docs/headers/request-headers)).
+The trust assumption is that requests reach Vercel directly. An additional
+proxy in front of Vercel must be evaluated and tested before it is treated as
+trusted.
+
+Nonce replay detection is process-local. It rejects a repeated nonce within a
+worker, but does not provide globally shared replay state across multiple
+backend workers or instances. A replay still carries the same signed IP and
+cannot mint another client's limiter bucket; distributed replay storage is a
+separate reliability improvement if deployment topology requires it.
 
 ## 3.6 Public endpoints have no rate limit on `/api/github`
 
@@ -481,28 +508,15 @@ Admin will be same-origin on Vercel and covered by the existing `/(.*)` header
 rule. It must additionally send `Cache-Control: no-store` and
 `X-Robots-Tag: noindex`.
 
-## 3.8 `ADMIN_TOKEN` is declared but has no matching route
+## 3.8 AI-service cache admin is server-to-server only
 
-`ai_service/config/settings.py:96-100` declares:
+`ai_service/routes/admin.py` implements `/admin/reingest` and
+`/admin/cache/clear`, both guarded by `ADMIN_TOKEN`. These are legacy
+server-to-server maintenance routes called by the backend publish flow; they are
+not the public admin dashboard and are not exposed through Vercel rewrites.
 
-```python
-# --- Admin (cache management) ---
-# Token required by the `/admin/cache/*` endpoints. If empty, admin
-# routes are disabled (404). Distinct from AI_SERVICE_KEY so a
-# leaked chat key never grants cache-purge rights.
-ADMIN_TOKEN: str = os.getenv("ADMIN_TOKEN", "")
-```
-
-**There are no `/admin/cache/*` routes.** The comment describes endpoints that
-were never written; the setting is read by nothing. It is not in either
-`.env.example`.
-
-Harmless today — an unused variable grants nothing — but the comment is an
-invitation to build a token-authenticated admin surface on a shared-secret
-pattern, which is exactly what ADR-009 replaces.
-
-**Rule:** delete the setting and the comment. Admin auth is Argon2id + server-side
-sessions only (`API.md` §5.1).
+The public dashboard remains Argon2id + server-side sessions only (`API.md`
+§5.1). Do not add browser-facing routes to this shared-secret surface.
 
 ## 3.9 No dependency scanning in CI
 
@@ -655,7 +669,7 @@ instance). It never writes an IP address anywhere: the client address resolved b
 |---|---|---|
 | All admin writes | Pydantic v2, `extra="forbid"`, per-field constraints | Rejects unknown fields; no silent coercion |
 | `slug` | `^[a-z0-9]+(?:-[a-z0-9]+)*$`, ≤ 80 | Blocks `../`, uppercase, spaces, unicode |
-| `project.image` | `^/images/projects/[a-z0-9-]+\.webp$` (DB CHECK + API validator) | Path traversal; build-contract enforcement |
+| `project.image` | Local `/images/projects/<slug>.webp` with `ProjectSlug` grammar (≤ 80), or absolute `http(s)` URL (DB CHECK + API validator) | Path traversal; build-contract enforcement |
 | `image_width`/`image_height` | Integer > 0 | Breakage of the image-dimension assertion |
 | `icon_key` | Membership in the frontend icon registry | Unknown key fails loudly |
 | URLs | `http`/`https` only | `javascript:` URLs in rendered links |
@@ -758,7 +772,8 @@ the variable on the platform changes no behaviour.
 - [ ] `npm audit --audit-level=high` clean
 - [ ] `pip-audit` clean in every Python service
 - [ ] Security headers present in the deployed response
-- [ ] `/api/chat` rejects requests without `X-API-Key` (contact is public and un-gated — §2.5)
+- [ ] `/api/chat` rejects requests without `X-API-Key`
+- [ ] Production contact strict mode rejects requests without a valid signed Vercel identity — §2.5
 - [ ] `ALLOWED_ORIGINS` does not contain `*`
 
 **Before the admin dashboard ships (TARGET)**
@@ -789,7 +804,7 @@ Phase 5 — the dashboard UI and content mutations:
 | # | Limitation | Severity | Status |
 |---|---|---|---|
 | 1 | No CSP | Medium | Deferred — §3.4 |
-| 1a | `/api/contact` is public (no key or cookie gate) | Medium | By design; edge matcher removed 2026-10-10 — rate limit + honeypot — §2.5 |
+| 1a | Contact signing depends on matching Vercel/Render secrets and rewrite header propagation | Medium | Verify in Preview before strict production rollout — §2.5 |
 | 2 | Shared API key for chat (contact no longer shares it) | Medium | Accepted; ADR-009 adds real auth for admin |
 | 3 | In-memory rate limits are per-instance | Low | Accepted; single instance |
 | 4 | ChromaDB ephemeral → cold-start `/ready` 503 | Low | Mitigated by `CHROMA_DB_PATH` on a persistent disk |

@@ -10,7 +10,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import Hero from "./Hero";
 import { profile as realProfile } from "../../lib/publicContent";
@@ -107,5 +107,193 @@ describe("Hero (CMS resume)", () => {
             vi.doUnmock("../../lib/publicContent");
             vi.resetModules();
         }
+    });
+});
+
+function readHeroStats(container) {
+    return Array.from(container.querySelectorAll(".hero-stat")).map((node) => ({
+        label: node.querySelector("span")?.textContent,
+        value: node.querySelector("h3")?.textContent,
+    }));
+}
+
+async function renderHeroWith(options = {}) {
+    const {
+        stats,
+        projects = [],
+        certifications = [],
+        resume = "/api/resume",
+        name = "Test Developer",
+        title = "Software Engineer",
+    } = options;
+
+    vi.resetModules();
+    vi.doMock("../../generated/content", () => ({
+        projects,
+        certifications,
+        seo: { url: "https://example.test/" },
+    }));
+    vi.doMock("../../lib/publicContent", () => ({
+        profile: {
+            availableForInternship: false,
+            description: "Test description",
+            greeting: "Hello",
+            internshipText: "Available",
+            location: "Test City",
+            name,
+            profileImage: "/portrait.webp",
+            resume,
+            roles: ["Software Engineer"],
+            stats,
+            title,
+        },
+        socials: [],
+    }));
+
+    const { default: FreshHero } = await import("./Hero");
+    return render(<FreshHero />);
+}
+
+describe("Hero (CMS content contracts)", () => {
+    afterEach(() => {
+        vi.doUnmock("../../generated/content");
+        vi.doUnmock("../../lib/publicContent");
+        vi.resetModules();
+    });
+
+    it("renders valid CMS-provided stats", async () => {
+        const { container } = await renderHeroWith({
+            stats: [
+                { label: "Projects", value: "12" },
+                { label: "DSA Problems", value: "50+" },
+            ],
+        });
+
+        expect(readHeroStats(container)).toEqual([
+            { label: "Projects", value: "12" },
+            { label: "DSA Problems", value: "50+" },
+        ]);
+    });
+
+    it.each([
+        ["missing", undefined],
+        ["empty", []],
+    ])("falls back to generated counts when stats are %s", async (_case, stats) => {
+        const { container } = await renderHeroWith({
+            stats,
+            projects: [{ slug: "one" }, { slug: "two", indexable: false }],
+            certifications: [{}, {}, {}],
+        });
+
+        expect(readHeroStats(container)).toEqual([
+            { label: "Projects", value: "1" },
+            { label: "Certifications", value: "3" },
+        ]);
+        expect(container.textContent).not.toContain("MERN");
+    });
+
+    it("renders only valid entries when CMS stats contain unexpected values", async () => {
+        const { container } = await renderHeroWith({
+            stats: [
+                null,
+                { label: "  Projects  ", value: "  12  " },
+                { label: "", value: "ignored" },
+                { label: "Numeric", value: 7 },
+                { label: "DSA Problems", value: "50+" },
+            ],
+        });
+
+        expect(readHeroStats(container)).toEqual([
+            { label: "Projects", value: "12" },
+            { label: "DSA Problems", value: "50+" },
+        ]);
+    });
+
+    it("falls back when CMS stats are not an array", async () => {
+        const { container } = await renderHeroWith({
+            stats: "Projects: 4",
+            projects: [{ slug: "one" }],
+            certifications: [{}, {}],
+        });
+
+        expect(readHeroStats(container)).toEqual([
+            { label: "Projects", value: "1" },
+            { label: "Certifications", value: "2" },
+        ]);
+    });
+
+    it("accepts canonical http(s) and root-relative resume URLs", async () => {
+        for (const [resume, expected] of [
+            ["https://example.test/resume.pdf", "https://example.test/resume.pdf"],
+            ["HTTPS://EXAMPLE.TEST/Resume.PDF", "https://example.test/Resume.PDF"],
+            ["https://example.test", "https://example.test/"],
+            ["/api/resume", "/api/resume"],
+        ]) {
+            const { container } = await renderHeroWith({ resume });
+            const link = container.querySelector(".hero-buttons a[download]");
+
+            expect(link).toHaveAttribute("href", expected);
+            expect(link).toHaveAttribute("download");
+        }
+    });
+
+    it.each([
+        "//evil.test/resume.pdf",
+        "javascript:alert(1)",
+        "data:application/pdf;base64,AAAA",
+        "mailto:someone@example.test",
+        "https://user:pass@example.test/resume.pdf",
+        "https://example.test/resume.pdf?x=%5Cevil",
+        "https://example.test/resume.pdf x",
+    ])("does not create a resume link for %s", async (resume) => {
+        const { container } = await renderHeroWith({ resume });
+
+        expect(container.querySelector(".hero-buttons a[download]")).toBeNull();
+        expect(container.querySelector(".hero-resume-note")).toBeTruthy();
+    });
+
+    it("describes the portrait using the CMS name", async () => {
+        const { container } = await renderHeroWith({ name: "Ada Lovelace" });
+
+        expect(container.querySelector(".hero-image")).toHaveAttribute(
+            "alt",
+            "Portrait of Ada Lovelace"
+        );
+    });
+
+    describe("Preview resume isolation", () => {
+        afterEach(() => {
+            vi.unstubAllGlobals();
+            vi.doUnmock("../../generated/content");
+            vi.doUnmock("../../lib/publicContent");
+            vi.resetModules();
+        });
+
+        it.each([
+            "/api/resume",
+            "/API/resume/",
+            "/api/%72esume",
+            "https://portfolio-api-j7xc.onrender.com/api/resume",
+            "https://riturajlabs.vercel.app/api/resume",
+            "https://portfolio-lxdx.onrender.com/api/resume",
+            "http://example.test/resume.pdf",
+        ])("does not render a resume link in Preview for %s", async (resume) => {
+            vi.stubGlobal("__VERCEL_ENV__", "preview");
+            const { container } = await renderHeroWith({ resume });
+
+            expect(container.querySelector(".hero-buttons a[download]")).toBeNull();
+            expect(container.querySelector(".hero-resume-note")).toBeTruthy();
+        });
+
+        it.each([
+            ["/Ritu_Raj_Full_Stack_Developer_Resume.pdf", "/Ritu_Raj_Full_Stack_Developer_Resume.pdf"],
+            ["https://cdn.example.com/resume.pdf", "https://cdn.example.com/resume.pdf"],
+        ])("preserves safe resume %s in Preview", async (resume, expected) => {
+            vi.stubGlobal("__VERCEL_ENV__", "preview");
+            const { container } = await renderHeroWith({ resume });
+            const link = container.querySelector(".hero-buttons a[download]");
+
+            expect(link).toHaveAttribute("href", expected);
+        });
     });
 });

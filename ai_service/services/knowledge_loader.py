@@ -427,7 +427,7 @@ def load_knowledge_into_chromadb(force: bool = False) -> int:
             sections_from_content,
         )
 
-        logger.info("Ingesting knowledge from content API: %s", settings.CONTENT_API_URL)
+        logger.info("Ingesting knowledge from the validated content API endpoint")
         content = fetch_validated_content()
         chunks = chunks_from_sections(sections_from_content(content))
     elif source == "file":

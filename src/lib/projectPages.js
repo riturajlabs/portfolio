@@ -18,7 +18,17 @@
 // it carries. No project fact is invented here.
 // =========================================================
 
-import { projects, seo } from "../generated/content";
+import { projects, seo } from "../generated/content.js";
+import { assertStaticSeoUrl } from "./staticSeoUrl.js";
+import {
+    PROJECT_SLUG_MAX_LENGTH,
+    isExternalUrl,
+    isGenericHref,
+    isImageUrl,
+    isProjectSlug,
+    isAbsoluteScheme,
+    normalizeExternalUrl,
+} from "./urlContract.js";
 
 
 
@@ -26,9 +36,11 @@ import { projects, seo } from "../generated/content";
 // SITE IDENTITY
 // =========================================================
 
-// `seo.url` is the canonical origin + trailing slash. Strip the
-// slash once so joins never produce a double slash.
-export const SITE_URL = seo.url.replace(/\/+$/, "");
+export function resolveSiteOrigin(value) {
+    return assertStaticSeoUrl(value, "public content seo.url");
+}
+
+export const SITE_URL = resolveSiteOrigin(seo.url);
 
 export const SITE_NAME = seo.siteName;
 
@@ -47,6 +59,38 @@ export const PERSON_ID = `${SITE_URL}/#person`;
 // URL HELPERS
 // =========================================================
 
+export function isHttpUrl(value) {
+    return isExternalUrl(value);
+}
+
+export function isSafeProjectImageUrl(value) {
+    return isImageUrl(value);
+}
+
+export function isSafeProjectPagePath(value) {
+    if (typeof value !== "string") return false;
+    const match = /^\/projects\/(.+)\/$/.exec(value);
+    return Boolean(match && isProjectSlug(match[1]));
+}
+
+export function isSafeProjectSlug(value) {
+    return isProjectSlug(value);
+}
+
+export function assertSafeProjectSlug(value) {
+    if (!isSafeProjectSlug(value)) {
+        throw new Error(
+            `Invalid project slug "${String(value)}". Expected ^[a-z0-9]+(?:-[a-z0-9]+)*$ with at most ${PROJECT_SLUG_MAX_LENGTH} characters.`
+        );
+    }
+
+    return value;
+}
+
+export function safeHref(value) {
+    return isGenericHref(value);
+}
+
 /**
  * Turn a root-relative path into an absolute URL.
  * Absolute URLs are required by Open Graph, Twitter cards and
@@ -54,9 +98,12 @@ export const PERSON_ID = `${SITE_URL}/#person`;
  * outside the site (social scrapers, crawlers).
  */
 export function absoluteUrl(path) {
-    if (!path) return SITE_URL;
+    if (typeof path !== "string" || path === "") return SITE_URL;
 
-    if (/^https?:\/\//i.test(path)) return path;
+    const external = normalizeExternalUrl(path);
+    if (external) return external;
+
+    if (isAbsoluteScheme(path) || path.startsWith("//")) return SITE_URL;
 
     return `${SITE_URL}${path.startsWith("/") ? "" : "/"}${path}`;
 }
@@ -79,6 +126,7 @@ export function projectPagePath(slug) {
 }
 
 export function projectPageUrl(slug) {
+    assertSafeProjectSlug(slug);
     return absoluteUrl(projectPagePath(slug));
 }
 
@@ -255,6 +303,12 @@ export function applicationCategory(category) {
 // PAGE METADATA
 // =========================================================
 
+function safeAbsoluteProjectImage(project) {
+    return isSafeProjectImageUrl(project.image)
+        ? absoluteUrl(project.image)
+        : null;
+}
+
 /**
  * All <head> values for one project page.
  *
@@ -264,11 +318,14 @@ export function applicationCategory(category) {
  * canonical is computed from the slug.
  */
 export function buildProjectMetadata(project) {
+    assertSafeProjectSlug(project.slug);
+
     const canonical = projectPageUrl(project.slug);
 
     const title = project.seoTitle;
     const description = project.seoDescription;
-    const image = absoluteUrl(project.image);
+    const image = safeAbsoluteProjectImage(project);
+    const dimensions = image ? projectImageDimensions(project) : null;
 
     return {
         title,
@@ -286,17 +343,21 @@ export function buildProjectMetadata(project) {
             title,
             description,
             url: canonical,
-            image,
+            ...(image
+                ? {
+                    image,
+                    imageWidth: dimensions.width,
+                    imageHeight: dimensions.height,
+                }
+                : {}),
             imageAlt: project.imageAlt,
-            imageWidth: projectImageDimensions(project).width,
-            imageHeight: projectImageDimensions(project).height,
         },
 
         twitter: {
             card: TWITTER_CARD,
             title,
             description,
-            image,
+            ...(image ? { image } : {}),
             imageAlt: project.imageAlt,
         },
     };
@@ -322,6 +383,7 @@ export function buildProjectMetadata(project) {
  */
 function buildSoftwareApplication(project) {
     const canonical = projectPageUrl(project.slug);
+    const image = safeAbsoluteProjectImage(project);
 
     const app = {
         "@type": "SoftwareApplication",
@@ -331,17 +393,16 @@ function buildSoftwareApplication(project) {
         url: canonical,
         applicationCategory: applicationCategory(project.category),
         operatingSystem: "Web",
-        image: absoluteUrl(project.image),
+        ...(image ? { image } : {}),
         author: { "@id": PERSON_ID },
     };
 
-    if (project.github && project.github !== "#") {
-        app.codeRepository = project.github;
+    const github = normalizeExternalUrl(project.github);
+    if (github) {
+        app.codeRepository = github;
     }
 
-    const sameAs = [project.github, project.live].filter(
-        (url) => typeof url === "string" && url && url !== "#"
-    );
+    const sameAs = [github, normalizeExternalUrl(project.live)].filter(Boolean);
 
     if (sameAs.length > 0) {
         app.sameAs = [...new Set(sameAs)];
@@ -357,6 +418,10 @@ function buildSoftwareApplication(project) {
  * author facts from src/config/seo.js.
  */
 function buildAuthorPerson() {
+    const sameAs = seo.sameAs
+        .map(normalizeExternalUrl)
+        .filter(Boolean);
+
     return {
         "@type": "Person",
         "@id": PERSON_ID,
@@ -364,7 +429,7 @@ function buildAuthorPerson() {
         alternateName: seo.person.alternateName,
         jobTitle: seo.person.jobTitle,
         url: SITE_URL,
-        sameAs: seo.sameAs,
+        ...(sameAs.length > 0 ? { sameAs } : {}),
     };
 }
 
@@ -401,6 +466,8 @@ function buildBreadcrumbList(project) {
  * BreadcrumbList (+ the author Person they reference).
  */
 export function buildProjectStructuredData(project) {
+    assertSafeProjectSlug(project.slug);
+
     return {
         "@context": "https://schema.org",
         "@graph": [

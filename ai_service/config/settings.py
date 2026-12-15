@@ -1,8 +1,40 @@
 import os
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 
 load_dotenv()
+
+CONTENT_API_PATH = "/api/content"
+
+
+def validate_content_api_url(value: str) -> str:
+    raw = str(value)
+    safe_error = (
+        "CONTENT_API_URL must be an absolute http(s) URL targeting "
+        f"{CONTENT_API_PATH} exactly, with no credentials, query, or fragment."
+    )
+    try:
+        parts = urlsplit(raw)
+        _ = parts.port
+    except ValueError:
+        raise ValueError(safe_error) from None
+
+    valid = (
+        bool(raw)
+        and raw == raw.strip()
+        and not any(character.isspace() for character in raw)
+        and parts.scheme in ("http", "https")
+        and bool(parts.hostname)
+        and not parts.username
+        and not parts.password
+        and not parts.query
+        and not parts.fragment
+        and parts.path == CONTENT_API_PATH
+    )
+    if not valid:
+        raise ValueError(safe_error)
+    return raw
 
 
 class Settings:
@@ -30,11 +62,6 @@ class Settings:
     # 🚀 Gemini API Key Variable
     GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")
 
-    # --- GitHub (used by /api/github proxy) ---
-    # Optional but recommended. With a token: 5000 req/hr; without: 60 req/hr/IP.
-    GITHUB_TOKEN: str = os.getenv("GITHUB_TOKEN", "")
-    GITHUB_USERNAME: str = os.getenv("GITHUB_USERNAME", "riturajlabs")
-
     # --- Database & Knowledge Settings ---
     CHROMA_DB_PATH: str = os.getenv("CHROMA_DB_PATH", "./chroma_db")
     # Default path is relative to the ai_service/ directory at runtime.
@@ -50,8 +77,8 @@ class Settings:
     # default points at the dev backend so `uvicorn` keeps working out of the
     # box. The backend contract is mirrored + validated in
     # services/content_api.py; fetch failures fail closed (no silent fallback).
-    CONTENT_API_URL: str = os.getenv(
-        "CONTENT_API_URL", "http://127.0.0.1:8001/api/content"
+    CONTENT_API_URL: str = validate_content_api_url(
+        os.getenv("CONTENT_API_URL", "http://127.0.0.1:8001/api/content")
     )
     # Hard cap on the GET, so a stalled backend can't hang startup ingestion.
     CONTENT_API_TIMEOUT: float = float(os.getenv("CONTENT_API_TIMEOUT", "10"))
