@@ -1,24 +1,25 @@
 // Browser-layer sandbox for the public services in the built bundle.
 //
-// The local `.env` pins `VITE_BACKEND_URL=http://localhost:8000`, so the built
-// prod bundle's chat, contact and github code call `http://localhost:8000`
-// directly instead of same-origin `/api/*`. During e2e we must guarantee two
-// things: nothing from the browser ever reaches the real docker `webchat-api`
-// service (or the internet), and chat "AI" output is deterministic.
+// CI builds with `VITE_BACKEND_URL=http://localhost:8000` for chat, while
+// contact and GitHub stay same-origin (`VITE_API_URL` is unset). During e2e we
+// must guarantee two things: nothing from the browser ever reaches the real
+// docker `webchat-api` service (or the internet), and chat "AI" output is
+// deterministic.
 //
-// So every `http://localhost:8000/**` request is intercepted:
-//   * `/chat` and `/chat/stream`  → a canned SSE stream matching the protocol
-//   * `/api/contact`              → relayed to the disposable :8901 backend so
-//                                   the row is really persisted
-//   * everything else (github…)   → a benign empty payload or 404
+// So chat requests to `http://localhost:8000/**` are intercepted with a canned
+// SSE stream, and same-origin `/api/contact` / `/api/github` requests are
+// intercepted too: contact is relayed to the disposable :8901 backend so the
+// row is really persisted, while GitHub returns a benign empty payload.
 //
-// These are cross-origin (page is on :4173), so preflights and responses carry
-// the CORS headers the browser would otherwise enforce.
+// Cross-origin chat responses carry the CORS headers the browser would
+// otherwise enforce; same-origin API responses need none but harmlessly
+// include them.
 
 import { fail } from "node:assert";
 
 const BACKEND = `http://127.0.0.1:${process.env.E2E_BACKEND_PORT || 8901}`;
-const ALLOW_ORIGIN = "http://127.0.0.1:4173";
+const SITE_ORIGIN = `http://127.0.0.1:${process.env.E2E_SITE_PORT || 4173}`;
+const ALLOW_ORIGIN = SITE_ORIGIN;
 
 const MODEL_NAME = "Mock AI";
 const TOKENS = ["Hello from the", " e2e mock assistant!", " It works."];
@@ -50,7 +51,7 @@ function cors(response) {
 }
 
 export async function attachBrowserSandbox(page) {
-  await page.route("http://localhost:8000/**", async (route) => {
+  const sandbox = async (route) => {
     const request = route.request();
     const { pathname } = new URL(request.url());
 
@@ -95,6 +96,10 @@ export async function attachBrowserSandbox(page) {
     }
 
     // Hard catch-all: nothing escapes the sandbox.
-    fail(`[sandbox] unexpected localhost:8000 request reached the spec: ${request.method()} ${pathname}`);
-  });
+    fail(`[sandbox] unexpected request reached the spec: ${request.method()} ${request.url()}`);
+  };
+
+  await page.route("http://localhost:8000/**", sandbox);
+  await page.route(`${SITE_ORIGIN}/api/contact`, sandbox);
+  await page.route(`${SITE_ORIGIN}/api/github**`, sandbox);
 }

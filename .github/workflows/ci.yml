@@ -116,9 +116,9 @@ jobs:
           RESEND_API_KEY: re_ci_dummy
           CONTACT_FROM_EMAIL: ci@example.com
           CONTACT_TO_EMAIL: ci-inbox@example.com
-          # CI-only: pin the e2e build to the same-origin dev target so the
-          # bundle matches e2e/intercept.mjs's localhost:8000 sandbox (the
-          # production build must never set this — see .env.example).
+          # CI-only: VITE_BACKEND_URL pins the AI chat service to :8000 while
+          # VITE_API_URL stays unset so contact/GitHub remain same-origin in the
+          # built bundle; e2e/intercept.mjs sandboxes both routing shapes.
           VITE_BACKEND_URL: http://localhost:8000
         run: |
           set -e
